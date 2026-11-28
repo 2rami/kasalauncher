@@ -4,7 +4,7 @@
 글은 `text.ko`·`text.en` 두 벌이다(같은 열쇠를 둘 다 채운다 — `zig build test` 가 빠진 열쇠를 잡는다). 앱 이름·소개의 영어판은 카탈로그의 `name_en`·`tagline_en`.
 빌드에 그대로 박히니 이 파일만 바꿔 다시 구우면 옷이 바뀐다.
 
-- `launcher-icon.png`: 런처 앱 아이콘 — 카사텀·카사데스크·카사라이트·카사브라우저 캐릭터 넷이 모인 그림(codex imagegen, 네 앱 아이콘을 참고 그림으로).
+- `launcher-icon.png`: 런처 앱 아이콘 — 카사텀·카사데스크·카사라이트·카사브라우저 캐릭터 넷이 우산(카사) 하나 아래 같이 비를 피하는 그림(codex imagegen, 네 앱 아이콘을 참고 그림으로).
   맥은 격자 여백을 둔 `macos/AppIcon-1024.png`, Windows 는 `windows/app.ico` 로 굽는다. 판 머리·로그인 페이지는 `launcher-icon-128.png`.
 - `apps/<id>.png`: 앱 줄의 아이콘(160px). 안 깔린 앱도 그 얼굴로 보이게 런처가 싣는다. 카사스튜디오의 「하스」는 이 런처를 위해 새로 뽑았다.
 
