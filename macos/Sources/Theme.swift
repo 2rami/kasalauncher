@@ -21,7 +21,7 @@ enum Theme {
     })
     /// 흐린 바탕 위에 한 겹 — 브랜드 바탕색 쪽으로 기울인다.
     static let wash = Color(nsColor: NSColor(name: nil) { a in
-        Brand.shared.nsColor("background").resolved(for: a).withAlphaComponent(a.isDark ? 0.35 : 0.55)
+        Brand.shared.platformColor("background").resolved(for: a).withAlphaComponent(a.isDark ? 0.35 : 0.55)
     })
     static let good = Brand.shared.color("good")
     static let warn = Brand.shared.color("warn")

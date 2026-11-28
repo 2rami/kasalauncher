@@ -17,6 +17,8 @@
 | `src/windows.zig` | 설치 목록(Uninstall 키)에서 판을 읽고, MSI 를 관리자 승인으로 설치한다 |
 | `src/api.zig`, `include/kasalauncher.h` | 맥 화면이 쓰는 C 창구(정적 라이브러리) |
 | `macos/` | Swift 메뉴 막대 화면과 앱 묶기 |
+| `ios/` | 아이폰 런처(SwiftUI) — 내 기기 리모컨과 카사 아이폰 앱 설치 창구 |
+| `apple/` | 맥·아이폰이 같이 쓰는 Swift(브랜드 읽기) |
 | `src/winui.zig` | Windows 화면(Win32 + GDI+) |
 | `catalog/catalog.json` | 런처가 아는 앱과 OS 별 설치 파일 규칙 |
 | `brand/` | 이름·색·문구 한 벌(`brand.json`)과 로그인 단추 로고. 맥·Windows 화면과 브라우저 로그인 완료 페이지(`src/callback.html`)가 같이 쓴다 |
@@ -34,6 +36,16 @@
 - Windows 기기에 맡기면 그 기기 화면에 관리자 승인 창이 뜬다. 카사 앱 MSI 가 컴퓨터 전체 설치라서다.
 
 관문 쪽 규약은 카사텀 레포 `crates/kasa-gateway/src/gateway_launcher.rs` 에 있다.
+
+## 아이폰 런처(`ios/`)
+
+데스크톱 런처들의 리모컨이자 카사 아이폰 앱의 설치 창구다. 같은 카사 계정으로 로그인하면 내 기기 목록과 진행 막대가 실시간으로 뜨고,
+「모든 기기 업데이트」·기기별 「업데이트」로 데스크톱에 맡긴다. 아이폰 자신은 판을 올리지 않는다. 「이 아이폰」 칸은 관문이 관리자 계정에만
+주는 Ad Hoc 판 목록(`/relay/launcher/ios-apps`)이고, 누르면 설치 페이지가 열린다.
+
+- SwiftUI. 브랜드·문구는 맥과 같은 `apple/Brand.swift` + `brand/brand.json`, 앱 이름은 `catalog/catalog.json`.
+- 로그인은 `ASWebAuthenticationSession` 으로 관문의 PKCE 되돌아오기(`kasalauncher://oauth`), 토큰은 키체인(이 기기에서만).
+- 굽기: `cd ios && xcodegen generate`. 올리기: 맥미니에서 `ios/adhoc.sh`(카사텀 설치 창구, 포인터 `latest-com.debimarlene.kasalauncher`).
 
 ## 창구 앱(카사브라우저)
 

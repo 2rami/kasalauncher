@@ -143,7 +143,14 @@
       "err_no_folder": "설치할 폴더를 정하지 못했어요",
       "err_network": "연결하지 못했어요",
       "signed_out": "로그아웃했어요",
-      "checking": "확인하는 중"
+      "checking": "확인하는 중",
+      "this_phone": "이 아이폰",
+      "phone_apps_none": "받을 수 있는 아이폰 앱이 없어요",
+      "get_latest": "최신 판 받기",
+      "this_app": "지금 쓰는 앱",
+      "version_build": "{0} · 빌드 {1}",
+      "sign_out": "로그아웃",
+      "remote_devices_none": "데스크톱에서 카사런처로 로그인한 기기가 여기에 떠요"
     },
     "en": {
       "name": "KasaLauncher",
@@ -237,7 +244,14 @@
       "err_no_folder": "Couldn't pick an install folder",
       "err_network": "Couldn't connect",
       "signed_out": "Signed out",
-      "checking": "Checking"
+      "checking": "Checking",
+      "this_phone": "This iPhone",
+      "phone_apps_none": "No iPhone apps available",
+      "get_latest": "Get latest",
+      "this_app": "This app",
+      "version_build": "{0} · build {1}",
+      "sign_out": "Sign out",
+      "remote_devices_none": "Computers signed in to KasaLauncher show up here"
     }
   }
 }

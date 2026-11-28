@@ -15,7 +15,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 swiftc -O -target arm64-apple-macos14 \
   -import-objc-header include/kasalauncher.h \
-  macos/Sources/*.swift zig-out/lib/libkasalauncher.a \
+  macos/Sources/*.swift apple/*.swift zig-out/lib/libkasalauncher.a \
   -o "$APP/Contents/MacOS/KasaLauncher"
 
 # 로그인 단추 로고는 회사 공식 SVG 를 그대로 싣는다(brand/README.md).
