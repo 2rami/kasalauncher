@@ -139,6 +139,15 @@ final class Client {
         return UIApplication.shared.canOpenURL(url)
     }
 
+    /// 판이 실어 온 이름은 앱마다 표기가 달라(「KASATERM」) 아는 앱은 카탈로그·브랜드 이름으로 맞춘다.
+    func title(_ app: PhoneApp) -> String {
+        if app.bundle_id == Bundle.main.bundleIdentifier { return Brand.shared.name }
+        if let id = Self.catalogIds[app.bundle_id], let name = appNames[id] { return name }
+        return app.title
+    }
+
+    private static let catalogIds = ["com.debimarlene.kasaterm": "kasaterm", "com.debimarlene.kasabrowser": "kasa-browser"]
+
     func isCurrentBuild(_ app: PhoneApp) -> Bool {
         app.bundle_id == Bundle.main.bundleIdentifier && app.build == (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
     }
@@ -254,7 +263,7 @@ final class Client {
             if app.bundle_id == Bundle.main.bundleIdentifier { return order.count + 1 }
             return order.firstIndex(of: app.bundle_id) ?? order.count
         }
-        phoneApps = apps.sorted { (rank($0), $0.title) < (rank($1), $1.title) }
+        phoneApps = apps.sorted { (rank($0), title($0)) < (rank($1), title($1)) }
     }
 
     private func post(_ path: String, _ body: [String: Any]) async throws -> [String: Any] {

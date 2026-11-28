@@ -158,7 +158,7 @@ struct HomeView: View {
             }
         }
         ForEach(client.phoneApps) { app in
-            PhoneAppRow(app: app, installed: client.isInstalled(app), current: client.isCurrentBuild(app)) { client.open(app) }
+            PhoneAppRow(app: app, title: client.title(app), installed: client.isInstalled(app), current: client.isCurrentBuild(app)) { client.open(app) }
         }
     }
 }
@@ -248,6 +248,7 @@ struct DeviceRow: View {
 
 struct PhoneAppRow: View {
     let app: PhoneApp
+    let title: String
     let installed: Bool
     let current: Bool
     let open: () -> Void
@@ -261,12 +262,12 @@ struct PhoneAppRow: View {
                     } else {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .fill(LinearGradient(colors: [Theme.markTop, Theme.markBottom], startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .overlay(Text(String(app.title.prefix(1))).font(.title3.weight(.semibold)).foregroundStyle(.white))
+                            .overlay(Text(String(title.prefix(1))).font(.title3.weight(.semibold)).foregroundStyle(.white))
                     }
                 }
                 .frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(app.title).font(.body.weight(.semibold)).foregroundStyle(Theme.text)
+                    Text(title).font(.body.weight(.semibold)).foregroundStyle(Theme.text)
                     Text(T("version_build", app.version, app.build)).font(.footnote.monospacedDigit()).foregroundStyle(Theme.subtext)
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
