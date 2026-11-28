@@ -1,0 +1,14 @@
+.{
+    .name = .kasalauncher,
+    .version = "0.1.0",
+    .fingerprint = 0xfb97069103ca5d43,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "catalog",
+        "include",
+    },
+}

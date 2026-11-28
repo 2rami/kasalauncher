@@ -1,0 +1,45 @@
+{
+  "schema": "kasalauncher-catalog/1",
+  "apps": [
+    {
+      "id": "kasaterm",
+      "name": "카사텀",
+      "tagline": "AI 에이전트와 함께 쓰는 터미널",
+      "repo": "2rami/kasaterm",
+      "tag_prefix": "v",
+      "prerelease": true,
+      "macos": { "asset": "kasaterm-v*.dmg", "bundle": "kasaterm.app", "team": "L366799VND" },
+      "windows": { "asset": "kasaterm-v*-windows-x86_64.msi", "display_name": "kasaterm" }
+    },
+    {
+      "id": "kasadesk",
+      "name": "KasaDesk",
+      "tagline": "다른 기기 화면을 보는 뷰어",
+      "repo": "2rami/kasadesk",
+      "tag_prefix": "v",
+      "prerelease": false,
+      "macos": { "asset": "KasaDesk-*-macos-arm64.dmg", "bundle": "KasaDesk.app", "team": "L366799VND" },
+      "windows": { "asset": "KasaDesk-*-windows-x86_64.msi", "display_name": "KasaDesk" }
+    },
+    {
+      "id": "kasalite",
+      "name": "KasaLite",
+      "tagline": "터미널만 남긴 가벼운 카사텀",
+      "repo": "2rami/kasalite",
+      "tag_prefix": "lite-v",
+      "prerelease": false,
+      "macos": { "asset": "KasaLite-*-macos-arm64.dmg", "bundle": "KasaLite.app" },
+      "windows": { "asset": "KasaLite-*-windows-x86_64.msi", "display_name": "KasaLite" }
+    },
+    {
+      "id": "kasa-studio",
+      "name": "카사 스튜디오",
+      "tagline": "Live2D 방송 작업실",
+      "repo": "2rami/kasa-studio",
+      "tag_prefix": "v",
+      "prerelease": false,
+      "macos": { "asset": "KasaStudio-*-macos-arm64.dmg", "bundle": "Kasa Studio.app" },
+      "windows": { "asset": "KasaStudio-*-windows-x86_64.msi", "display_name": "Kasa Studio" }
+    }
+  ]
+}
