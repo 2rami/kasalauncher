@@ -47,4 +47,5 @@ zig build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe          # zig-out/bin/
 
 `KASALAUNCHER_APPS_DIR` 를 주면 그 폴더만 보고 거기에 설치한다. 시험할 때 실제 앱을 건드리지 않는다.
 `KASALAUNCHER_CONFIG_DIR`·`KASALAUNCHER_GATEWAY` 로 로그인 자리와 관문을 바꾼다. 시험 관문은 카사텀 레포의 `kasa-relay --port <n>` 이고,
-`kasalauncher-cli login <계정>`(비밀번호는 표준 입력)·`agent [초]`·`remote-install <기기 id> [앱 id]` 로 화면 없이 기기 묶음을 돌린다.
+`kasalauncher-cli login google|github`(브라우저)·`login-password <계정>`(비밀번호는 표준 입력)·`agent [초]`·`remote-install <기기 id> [앱 id]` 로
+화면 없이 기기 묶음을 돌린다.

@@ -1,7 +1,8 @@
 //! `kasalauncher-cli` — 화면 없이 엔진과 내 기기 묶음을 그대로 돌린다.
 //!
 //!   status | install <id> | install-all
-//!   login <계정>            비밀번호는 표준 입력 첫 줄(화면은 Google·GitHub 로 로그인한다)
+//!   login google|github     시스템 브라우저로 로그인하고 끝날 때까지 기다린다
+//!   login-password <계정>   비밀번호는 표준 입력 첫 줄(시험 관문·비밀번호 계정)
 //!   logout
 //!   agent [초]              이 기기 판을 올리고 맡겨진 일을 받는다. 바뀔 때마다 상태 한 줄
 //!   remote-install <기기 id> [앱 id]
@@ -50,6 +51,29 @@ pub fn main(init: std.process.Init) !void {
     const w = &out.interface;
 
     if (std.mem.eql(u8, cmd, "login")) {
+        const provider = std.meta.stringToEnum(fleet.Provider, if (args.len > 2) args[2] else "") orelse return error.UnknownProvider;
+        f.requestLogin(provider);
+        try f.start();
+        while (true) {
+            f.mutex.lockUncancelable(io);
+            const state = f.state;
+            const message = try arena.dupe(u8, f.message.get());
+            f.mutex.unlock(io);
+            switch (state) {
+                .signing_in => try io.sleep(.fromMilliseconds(200), .awake),
+                .signed_in => {
+                    try w.print("로그인했어요\n", .{});
+                    return w.flush();
+                },
+                .signed_out => {
+                    try w.print("{s}\n", .{if (message.len > 0) message else "로그인하지 못했어요"});
+                    try w.flush();
+                    std.process.exit(1);
+                },
+            }
+        }
+    }
+    if (std.mem.eql(u8, cmd, "login-password")) {
         if (args.len < 3) return error.MissingAccount;
         var in_buf: [1024]u8 = undefined;
         var in = Io.File.stdin().reader(io, &in_buf);
