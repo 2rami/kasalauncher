@@ -245,7 +245,9 @@ final class Client {
         guard let (data, response) = try? await URLSession.shared.data(for: req),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return }
         struct Body: Decodable { let apps: [PhoneApp] }
-        let apps = (try? JSONDecoder().decode(Body.self, from: data).apps) ?? []
+        // 카사 앱만 — 같은 설치 창구를 쓰는 다른 사람의 앱(번들 접두가 다른 것)은 빼고 보인다.
+        let apps = ((try? JSONDecoder().decode(Body.self, from: data).apps) ?? [])
+            .filter { $0.bundle_id.hasPrefix("com.debimarlene.") || $0.bundle_id == "com.nachoneko.chat" }
         // 카사텀이 먼저, 지금 쓰는 이 앱은 맨 뒤.
         let order = ["com.debimarlene.kasaterm", "com.debimarlene.kasabrowser", "com.nachoneko.chat"]
         let rank: (PhoneApp) -> Int = { app in
