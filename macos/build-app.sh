@@ -18,10 +18,10 @@ swiftc -O -target arm64-apple-macos14 \
   macos/Sources/*.swift zig-out/lib/libkasalauncher.a \
   -o "$APP/Contents/MacOS/KasaLauncher"
 
-ICONSET=$(mktemp -d "${TMPDIR:-/tmp}/kasalauncher-icon.XXXXXX")/AppIcon.iconset
-swift macos/make-icon.swift "$ICONSET"
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
-rm -rf "${ICONSET:?}"
+ICON_DIR=$(mktemp -d "${TMPDIR:-/tmp}/kasalauncher-icon.XXXXXX")
+swift macos/make-icon.swift "$ICON_DIR/AppIcon.iconset"
+iconutil -c icns "$ICON_DIR/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "${ICON_DIR:?}"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
