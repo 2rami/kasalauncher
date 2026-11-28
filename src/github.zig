@@ -33,7 +33,9 @@ pub const Fetched = struct {
 
 /// 릴리스 목록을 받는다. 지난번 응답과 ETag 를 `cache_dir/releases/` 에 두고 조건부로 묻는다 — 바뀌지 않았으면(304)
 /// GitHub 의 시간당 한도(무인증 60회, 같은 집의 기기들이 나눠 쓴다)를 쓰지 않는다. 한도에 걸리면 받아 둔 목록을 쓴다.
-pub fn fetchReleases(arena: std.mem.Allocator, io: Io, repo: []const u8, cache_dir: []const u8) !Fetched {
+/// `client` 는 한 번의 확인 동안 앱들이 같이 쓴다 — 만들 때마다 시스템 인증서를 다시 읽는다(Windows 에서 느리다).
+pub fn fetchReleases(arena: std.mem.Allocator, client: *std.http.Client, repo: []const u8, cache_dir: []const u8) !Fetched {
+    const io = client.io;
     const dir = try std.fmt.allocPrint(arena, "{s}/releases", .{cache_dir});
     Io.Dir.cwd().createDirPath(io, dir) catch {};
     const key = try std.mem.replaceOwned(u8, arena, repo, "/", "__");
@@ -42,8 +44,6 @@ pub fn fetchReleases(arena: std.mem.Allocator, io: Io, repo: []const u8, cache_d
     const cached = Io.Dir.cwd().readFileAlloc(io, body_path, arena, .limited(8 * 1024 * 1024)) catch null;
     const etag = if (cached != null) Io.Dir.cwd().readFileAlloc(io, etag_path, arena, .limited(256)) catch null else null;
 
-    var client: std.http.Client = .{ .allocator = arena, .io = io };
-    defer client.deinit();
     const url = try std.fmt.allocPrint(arena, "https://api.github.com/repos/{s}/releases?per_page=15", .{repo});
     var headers: [3]std.http.Header = .{
         .{ .name = "accept", .value = "application/vnd.github+json" },
@@ -55,9 +55,11 @@ pub fn fetchReleases(arena: std.mem.Allocator, io: Io, repo: []const u8, cache_d
         break :blk &headers;
     } else headers[0..2];
 
+    // 연결을 다시 쓰지 않는다 — 304·한도 응답의 몸통을 안 읽고 돌아가면 다음 요청이 그 연결에서 끝없이 기다렸다.
     var req = try client.request(.GET, try std.Uri.parse(url), .{
         .headers = .{ .user_agent = .{ .override = user_agent }, .accept_encoding = .omit },
         .extra_headers = extra,
+        .keep_alive = false,
     });
     defer req.deinit();
     try req.sendBodiless();

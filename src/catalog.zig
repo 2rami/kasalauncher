@@ -16,6 +16,8 @@ pub const Windows = struct {
     asset: []const u8,
     /// 설치 목록(Uninstall 키)의 DisplayName. 설치된 판을 읽는 데 쓴다.
     display_name: []const u8,
+    /// 설치 폴더 안의 실행 파일(`bin\\app.exe` 처럼 폴더 안쪽 경로도 된다). 돌고 있나 볼 때는 파일 이름만 쓴다.
+    exe: []const u8,
 };
 
 pub const App = struct {
@@ -43,6 +45,8 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Catalog {
         if (!validId(app.id)) return error.InvalidAppId;
         if (!validRepo(app.repo)) return error.InvalidRepo;
         if (app.macos) |m| try checkBundleName(m.bundle);
+        if (app.windows) |w| if (w.exe.len == 0 or w.exe[0] == '\\' or std.mem.indexOfAny(u8, w.exe, "/:") != null or
+            std.mem.indexOf(u8, w.exe, "..") != null or !std.mem.endsWith(u8, w.exe, ".exe")) return error.InvalidExe;
     }
     return cat;
 }

@@ -66,7 +66,7 @@ pub const Engine = struct {
     queue_len: usize = 0,
     refresh_wanted: bool = true,
     stop: std.atomic.Value(bool) = .init(false),
-    worker: ?std.Thread = null,
+    worker: ?Io.Future(void) = null,
 
     pub fn create(gpa: std.mem.Allocator, io: Io, options: Options) !*Engine {
         const e = try gpa.create(Engine);
@@ -99,13 +99,14 @@ pub const Engine = struct {
         return e;
     }
 
+    /// 뒤 일꾼은 Io 가 띄운 스레드에서 돈다 — Io 밖에서 띄운 스레드에서는 Windows 의 받기가 멈췄다.
     pub fn start(e: *Engine) !void {
-        e.worker = try std.Thread.spawn(.{}, run, .{e});
+        e.worker = try e.io.concurrent(run, .{e});
     }
 
     pub fn destroy(e: *Engine) void {
         e.stop.store(true, .release);
-        if (e.worker) |w| w.join();
+        if (e.worker) |*w| w.await(e.io);
         e.arena.deinit();
         e.gpa.destroy(e);
     }
@@ -182,6 +183,8 @@ pub const Engine = struct {
         e.last_error.set("");
         e.mutex.unlock(e.io);
 
+        var client: std.http.Client = .{ .allocator = e.gpa, .io = e.io };
+        defer client.deinit();
         for (e.cat.apps, 0..) |app, i| {
             var arena_state: std.heap.ArenaAllocator = .init(e.gpa);
             defer arena_state.deinit();
@@ -192,7 +195,7 @@ pub const Engine = struct {
             var latest: ?github.Latest = null;
             var failure: ?anyerror = null;
             if (s) |sp| {
-                if (github.fetchReleases(arena, e.io, app.repo, e.cache_dir)) |got| {
+                if (github.fetchReleases(arena, &client, app.repo, e.cache_dir)) |got| {
                     latest = github.pickLatest(got.releases, app, sp.asset);
                     if (got.stale) failure = error.RateLimited;
                 } else |err| failure = err;
@@ -342,7 +345,7 @@ pub const Engine = struct {
             const done = st.progress.done.load(.monotonic);
             var path: ?[]const u8 = null;
             if (st.installed_dir.len > 0) if (platform.spec(app)) |sp| {
-                const p = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ st.installed_dir.get(), sp.name });
+                const p = try platform.appPath(gpa, st.installed_dir.get(), sp);
                 try paths.append(gpa, p);
                 path = p;
             };
@@ -382,6 +385,8 @@ pub fn describe(err: anyerror) []const u8 {
         error.BundleNotInImage => "설치 파일 안에 앱이 없어요",
         error.UnsupportedPlatform => "이 OS용 판이 없어요",
         error.CommandFailed => "설치 도구가 실패했어요",
+        error.ElevationDeclined => "관리자 승인이 없어 설치하지 않았어요",
+        error.InstallerBusy => "다른 설치가 진행 중이에요. 끝나면 다시 해요",
         else => "연결하지 못했어요",
     };
 }

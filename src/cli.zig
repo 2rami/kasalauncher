@@ -11,7 +11,9 @@ pub fn main(init: std.process.Init) !void {
     const cmd = if (args.len > 1) args[1] else "status";
 
     const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE") orelse return error.NoHome;
-    const cache = init.environ_map.get("KASALAUNCHER_CACHE_DIR") orelse
+    const cache = init.environ_map.get("KASALAUNCHER_CACHE_DIR") orelse if (init.environ_map.get("LOCALAPPDATA")) |local|
+        try std.fmt.allocPrint(init.arena.allocator(), "{s}\\KasaLauncher", .{local})
+    else
         try std.fmt.allocPrint(init.arena.allocator(), "{s}/Library/Caches/KasaLauncher", .{home});
     const e = try engine.Engine.create(gpa, io, .{
         .apps_dir = init.environ_map.get("KASALAUNCHER_APPS_DIR"),

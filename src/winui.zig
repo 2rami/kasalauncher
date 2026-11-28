@@ -1,0 +1,1065 @@
+//! Windows 화면 — 알림 영역 아이콘과, 누르면 작업 표시줄 위에 뜨는 판. 맥 판(`macos/Sources`)과 같은 모양을
+//! GDI+ 로 그린다. 엔진은 같은 프로세스에서 돌고, 판은 엔진 상태(JSON)를 짧게 다시 읽어 그린다.
+const std = @import("std");
+const Io = std.Io;
+const w = @import("w32.zig");
+const engine = @import("engine.zig");
+
+const L = std.unicode.utf8ToUtf16LeStringLiteral;
+const class_name = L("KasaLauncherPanel");
+const tray_msg = w.WM_APP + 1;
+const show_msg = w.WM_APP + 2;
+const timer_poll = 1;
+const font_face = L("Malgun Gothic");
+
+const AppView = struct {
+    id: []const u8,
+    name: []const u8,
+    tagline: []const u8,
+    installed: ?[]const u8 = null,
+    latest: ?[]const u8 = null,
+    status: engine.Status,
+    phase: engine.Phase,
+    progress: ?f64 = null,
+    size: u64 = 0,
+    path: ?[]const u8 = null,
+    message: []const u8 = "",
+
+    fn busy(a: AppView) bool {
+        return a.phase != .idle and a.phase != .waiting_quit;
+    }
+};
+
+const StateView = struct {
+    os: []const u8,
+    checking: bool,
+    checked_at_ms: i64,
+    @"error": []const u8,
+    apps: []AppView,
+
+    fn updates(s: StateView) usize {
+        var n: usize = 0;
+        for (s.apps) |a| if (a.status == .update_available) {
+            n += 1;
+        };
+        return n;
+    }
+    fn busy(s: StateView) bool {
+        if (s.checking) return true;
+        for (s.apps) |a| if (a.busy()) return true;
+        return false;
+    }
+    fn anyBusyApp(s: StateView) bool {
+        for (s.apps) |a| if (a.busy()) return true;
+        return false;
+    }
+    fn anyUnknown(s: StateView) bool {
+        for (s.apps) |a| if (a.status == .unknown) return true;
+        return false;
+    }
+    fn waiting(s: StateView) bool {
+        for (s.apps) |a| if (a.phase == .waiting_quit) return true;
+        return false;
+    }
+};
+
+/// Cloud OS 토큰(카사텀 `docs/design.md` A안). 어두운 판은 B안의 바탕에 A안의 강조를 밝힌 것.
+const Palette = struct {
+    bg: u32,
+    card: u32,
+    card_hover: u32,
+    text: u32,
+    sub: u32,
+    accent: u32,
+    accent_hover: u32,
+    accent_soft: u32,
+    hairline: u32,
+    good: u32,
+    warn: u32,
+    warn_soft: u32,
+
+    const light: Palette = .{
+        .bg = 0xFFEAF0F8,
+        .card = 0xFFF8FAFD,
+        .card_hover = 0xFFFFFFFF,
+        .text = 0xFF24344D,
+        .sub = 0xFF667790,
+        .accent = 0xFF2F6FD4,
+        .accent_hover = 0xFF2A63BE,
+        .accent_soft = 0x1A2F6FD4,
+        .hairline = 0x1424344D,
+        .good = 0xFF2E9E6B,
+        .warn = 0xFFC2522D,
+        .warn_soft = 0x1AC2522D,
+    };
+    const dark: Palette = .{
+        .bg = 0xFF1B2027,
+        .card = 0xFF242A33,
+        .card_hover = 0xFF2C333E,
+        .text = 0xFFE8EEF5,
+        .sub = 0xFF9BAAB8,
+        .accent = 0xFF5B8FE8,
+        .accent_hover = 0xFF6E9CEC,
+        .accent_soft = 0x245B8FE8,
+        .hairline = 0x14FFFFFF,
+        .good = 0xFF5FCB97,
+        .warn = 0xFFF08A63,
+        .warn_soft = 0x1FF08A63,
+    };
+};
+
+const Action = union(enum) { refresh, update_all, install: usize, row: usize, menu };
+const Hit = struct { rect: w.RectF, action: Action };
+
+const Ui = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    eng: *engine.Engine,
+    hwnd: w.HWND = undefined,
+    raw: []u8 = &.{},
+    parsed: ?std.json.Parsed(StateView) = null,
+    dpi: u32 = 96,
+    dark: bool = false,
+    taskbar_light: bool = false,
+    mouse: w.POINT = .{ .x = -1, .y = -1 },
+    tracking: bool = false,
+    hits: [40]Hit = undefined,
+    hit_count: usize = 0,
+    hover: ?Action = null,
+    tray_added: bool = false,
+    tray_badge: ?bool = null,
+    tray_icon: ?w.HICON = null,
+    icons: std.StringHashMapUnmanaged(?w.HICON) = .empty,
+    hidden_at_ms: i64 = 0,
+    menu_open: bool = false,
+    taskbar_created: u32 = 0,
+
+    fn s(self: *const Ui, v: f32) f32 {
+        return v * @as(f32, @floatFromInt(self.dpi)) / 96.0;
+    }
+    fn pal(self: *const Ui) Palette {
+        return if (self.dark) Palette.dark else Palette.light;
+    }
+    fn state(self: *const Ui) ?StateView {
+        return if (self.parsed) |p| p.value else null;
+    }
+    fn nowMs(self: *const Ui) i64 {
+        return Io.Timestamp.now(self.io, .real).toMilliseconds();
+    }
+};
+
+var ui: Ui = undefined;
+
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const io = init.io;
+
+    const mutex = w.CreateMutexW(null, 0, L("Local\\KasaLauncher"));
+    if (mutex != null and w.GetLastError() == w.ERROR_ALREADY_EXISTS) {
+        if (w.FindWindowW(class_name, null)) |other| _ = w.PostMessageW(other, show_msg, 0, 0);
+        return;
+    }
+
+    var token: usize = 0;
+    if (w.GdiplusStartup(&token, &.{}, null) != 0) return error.GdiplusUnavailable;
+
+    const home = init.environ_map.get("USERPROFILE") orelse return error.NoHome;
+    const local = init.environ_map.get("LOCALAPPDATA") orelse home;
+    const cache = init.environ_map.get("KASALAUNCHER_CACHE_DIR") orelse try std.fmt.allocPrint(init.arena.allocator(), "{s}\\KasaLauncher", .{local});
+    const eng = try engine.Engine.create(gpa, io, .{ .cache_dir = cache, .home = home });
+    defer eng.destroy();
+    try eng.start();
+
+    ui = .{ .gpa = gpa, .io = io, .eng = eng };
+    readTheme();
+    const inst = w.GetModuleHandleW(null);
+    _ = w.RegisterClassExW(&.{
+        .style = w.CS_DBLCLKS | w.CS_DROPSHADOW,
+        .lpfnWndProc = wndProc,
+        .hInstance = inst,
+        .hCursor = w.LoadCursorW(null, w.IDC_ARROW),
+        .lpszClassName = class_name,
+    });
+    ui.hwnd = w.CreateWindowExW(w.WS_EX_TOOLWINDOW | w.WS_EX_TOPMOST, class_name, L("카사런처"), w.WS_POPUP, 0, 0, 372, 400, null, null, inst, null) orelse return error.NoWindow;
+    ui.dpi = w.GetDpiForWindow(ui.hwnd);
+    _ = w.DwmSetWindowAttribute(ui.hwnd, w.DWMWA_WINDOW_CORNER_PREFERENCE, &w.DWMWCP_ROUND, 4);
+    applyDarkFrame();
+    ui.taskbar_created = w.RegisterWindowMessageW(L("TaskbarCreated"));
+    poll();
+    addTray();
+    _ = w.SetTimer(ui.hwnd, timer_poll, 250, null);
+    if (std.mem.eql(u8, init.environ_map.get("KASALAUNCHER_OPEN") orelse "", "1")) show();
+
+    var msg: w.MSG = undefined;
+    while (w.GetMessageW(&msg, null, 0, 0) > 0) {
+        _ = w.TranslateMessage(&msg);
+        _ = w.DispatchMessageW(&msg);
+    }
+}
+
+fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi) w.LRESULT {
+    switch (msg) {
+        w.WM_PAINT => {
+            paint(hwnd);
+            return 0;
+        },
+        w.WM_ERASEBKGND => return 1,
+        w.WM_TIMER => {
+            poll();
+            return 0;
+        },
+        w.WM_MOUSEMOVE => {
+            ui.mouse = .{ .x = @as(i16, @truncate(lp)), .y = @as(i16, @truncate(lp >> 16)) };
+            if (!ui.tracking) {
+                var t: w.TRACKMOUSEEVENT = .{ .dwFlags = w.TME_LEAVE, .hwndTrack = hwnd };
+                _ = w.TrackMouseEvent(&t);
+                ui.tracking = true;
+            }
+            const next = hitAt(ui.mouse);
+            if (!sameAction(next, ui.hover)) {
+                ui.hover = next;
+                _ = w.InvalidateRect(hwnd, null, 0);
+            }
+            return 0;
+        },
+        w.WM_MOUSELEAVE => {
+            ui.tracking = false;
+            ui.mouse = .{ .x = -1, .y = -1 };
+            if (ui.hover != null) {
+                ui.hover = null;
+                _ = w.InvalidateRect(hwnd, null, 0);
+            }
+            return 0;
+        },
+        w.WM_SETCURSOR => {
+            if (ui.hover) |h| if (h != .row) {
+                _ = w.SetCursor(w.LoadCursorW(null, w.IDC_HAND));
+                return 1;
+            };
+        },
+        w.WM_LBUTTONUP => {
+            if (hitAt(ui.mouse)) |a| act(a);
+            return 0;
+        },
+        w.WM_LBUTTONDBLCLK => {
+            if (hitAt(ui.mouse)) |a| if (a == .row) openApp(a.row);
+            return 0;
+        },
+        w.WM_ACTIVATE => {
+            if ((wp & 0xFFFF) == w.WA_INACTIVE and !ui.menu_open) hide();
+            return 0;
+        },
+        w.WM_KEYDOWN => {
+            if (wp == 0x1B) hide();
+            return 0;
+        },
+        w.WM_DPICHANGED => {
+            ui.dpi = @intCast(wp & 0xFFFF);
+            ui.tray_badge = null;
+            refreshTray();
+            if (w.IsWindowVisible(hwnd) != 0) place();
+            return 0;
+        },
+        w.WM_SETTINGCHANGE => {
+            readTheme();
+            applyDarkFrame();
+            ui.tray_badge = null;
+            refreshTray();
+            _ = w.InvalidateRect(hwnd, null, 0);
+        },
+        tray_msg => {
+            const event: u32 = @intCast(lp & 0xFFFF);
+            switch (event) {
+                w.NIN_SELECT, w.NIN_KEYSELECT, w.WM_LBUTTONUP => toggle(),
+                w.WM_CONTEXTMENU => trayMenu(),
+                else => {},
+            }
+            return 0;
+        },
+        show_msg => {
+            show();
+            return 0;
+        },
+        w.WM_DESTROY => {
+            removeTray();
+            w.PostQuitMessage(0);
+            return 0;
+        },
+        else => if (msg == ui.taskbar_created and ui.taskbar_created != 0) {
+            ui.tray_added = false;
+            ui.tray_badge = null;
+            addTray();
+            return 0;
+        },
+    }
+    return w.DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// --- 상태 ---
+
+fn poll() void {
+    const json = ui.eng.stateJson(ui.gpa) catch return;
+    if (std.mem.eql(u8, json, ui.raw)) {
+        ui.gpa.free(json);
+    } else {
+        const parsed = std.json.parseFromSlice(StateView, ui.gpa, json, .{ .ignore_unknown_fields = true }) catch {
+            ui.gpa.free(json);
+            return;
+        };
+        if (ui.parsed) |p| p.deinit();
+        ui.gpa.free(ui.raw);
+        ui.parsed = parsed;
+        ui.raw = json;
+        if (w.IsWindowVisible(ui.hwnd) != 0) place();
+        refreshTray();
+    }
+    const st = ui.state() orelse return;
+    const visible = w.IsWindowVisible(ui.hwnd) != 0;
+    // 돌고 있는 표시(새로 고침·받기)는 판이 보일 때만 부드럽게 다시 그린다.
+    if (visible and st.busy()) _ = w.InvalidateRect(ui.hwnd, null, 0);
+    _ = w.SetTimer(ui.hwnd, timer_poll, if (visible and st.busy()) 50 else if (st.busy() or st.waiting()) 250 else 2000, null);
+}
+
+fn act(a: Action) void {
+    switch (a) {
+        .refresh => ui.eng.requestRefresh(),
+        .update_all => _ = ui.eng.requestInstallAll(),
+        .install => |i| if (ui.state()) |st| {
+            if (i < st.apps.len) ui.eng.requestInstall(st.apps[i].id) catch {};
+        },
+        .row => {},
+        .menu => panelMenu(),
+    }
+    poll();
+}
+
+fn openApp(i: usize) void {
+    const st = ui.state() orelse return;
+    if (i >= st.apps.len) return;
+    const path = st.apps[i].path orelse return;
+    var buf: [1024]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&buf, path) catch return;
+    if (n >= buf.len) return;
+    buf[n] = 0;
+    _ = w.ShellExecuteW(null, L("open"), buf[0..n :0], null, null, 1);
+    hide();
+}
+
+// --- 창 ---
+
+fn layoutHeight(st: ?StateView) f32 {
+    var y: f32 = 14 + 28 + 12;
+    if (st) |v| {
+        if (v.updates() > 0) y += 32 + 10;
+        if (v.@"error".len > 0) y += 30 + 8;
+        const rows: f32 = @floatFromInt(if (v.apps.len == 0) 3 else v.apps.len);
+        y += rows * 58 + (rows - 1) * 6;
+    } else y += 3 * 58 + 2 * 6;
+    return y + 10 + 22 + 12;
+}
+
+fn place() void {
+    const width: i32 = @intFromFloat(@round(ui.s(372)));
+    const height: i32 = @intFromFloat(@round(ui.s(layoutHeight(ui.state()))));
+    var icon: w.RECT = .{};
+    const id: w.NOTIFYICONIDENTIFIER = .{ .hWnd = ui.hwnd };
+    var have_icon = w.Shell_NotifyIconGetRect(&id, &icon) == 0;
+    if (!have_icon) {
+        var p: w.POINT = .{};
+        _ = w.GetCursorPos(&p);
+        icon = .{ .left = p.x, .top = p.y, .right = p.x + 1, .bottom = p.y + 1 };
+        have_icon = true;
+    }
+    var mi: w.MONITORINFO = .{};
+    const mon = w.MonitorFromRect(&icon, w.MONITOR_DEFAULTTONEAREST) orelse return;
+    _ = w.GetMonitorInfoW(mon, &mi);
+    const work = mi.rcWork;
+    const gap: i32 = @intFromFloat(ui.s(12));
+    const cx = @divTrunc(icon.left + icon.right, 2);
+    const x = std.math.clamp(cx - @divTrunc(width, 2), work.left + gap, work.right - width - gap);
+    const y = if (icon.top >= @divTrunc(work.top + work.bottom, 2)) work.bottom - height - gap else work.top + gap;
+    _ = w.SetWindowPos(ui.hwnd, w.HWND_TOPMOST, x, y, width, height, w.SWP_NOACTIVATE);
+    _ = w.InvalidateRect(ui.hwnd, null, 0);
+}
+
+fn show() void {
+    place();
+    _ = w.ShowWindow(ui.hwnd, w.SW_SHOW);
+    _ = w.SetForegroundWindow(ui.hwnd);
+    const st = ui.state();
+    if (st) |v| if (!v.busy() and ui.nowMs() - v.checked_at_ms > 10 * 60 * 1000) ui.eng.requestRefresh();
+}
+
+fn hide() void {
+    if (w.IsWindowVisible(ui.hwnd) == 0) return;
+    _ = w.ShowWindow(ui.hwnd, w.SW_HIDE);
+    ui.hidden_at_ms = ui.nowMs();
+}
+
+/// 판이 떠 있을 때 아이콘을 누르면 먼저 판이 초점을 잃어 접힌다 — 그 직후의 누름은 다시 열지 않는다.
+fn toggle() void {
+    if (w.IsWindowVisible(ui.hwnd) != 0) return hide();
+    if (ui.nowMs() - ui.hidden_at_ms < 300) return;
+    show();
+}
+
+fn readTheme() void {
+    const key = L("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    var v: u32 = 1;
+    var size: u32 = 4;
+    if (w.RegGetValueW(w.HKEY_CURRENT_USER, key, L("AppsUseLightTheme"), w.RRF_RT_REG_DWORD, null, &v, &size) == 0) ui.dark = v == 0;
+    size = 4;
+    v = 0;
+    if (w.RegGetValueW(w.HKEY_CURRENT_USER, key, L("SystemUsesLightTheme"), w.RRF_RT_REG_DWORD, null, &v, &size) == 0) ui.taskbar_light = v != 0;
+}
+
+fn applyDarkFrame() void {
+    const on: u32 = if (ui.dark) 1 else 0;
+    _ = w.DwmSetWindowAttribute(ui.hwnd, w.DWMWA_USE_IMMERSIVE_DARK_MODE, &on, 4);
+}
+
+// --- 메뉴 ---
+
+const run_key = L("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+fn startsAtLogin() bool {
+    var size: u32 = 0;
+    return w.RegGetValueW(w.HKEY_CURRENT_USER, run_key, L("KasaLauncher"), w.RRF_RT_REG_SZ, null, null, &size) == 0;
+}
+
+fn setStartAtLogin(on: bool) void {
+    if (!on) {
+        _ = w.RegDeleteKeyValueW(w.HKEY_CURRENT_USER, run_key, L("KasaLauncher"));
+        return;
+    }
+    var path: [1024]u16 = undefined;
+    const n = w.GetModuleFileNameW(null, &path, path.len - 3);
+    if (n == 0 or n >= path.len - 3) return;
+    var quoted: [1030]u16 = undefined;
+    quoted[0] = '"';
+    @memcpy(quoted[1 .. n + 1], path[0..n]);
+    quoted[n + 1] = '"';
+    quoted[n + 2] = 0;
+    _ = w.RegSetKeyValueW(w.HKEY_CURRENT_USER, run_key, L("KasaLauncher"), w.REG_SZ, &quoted, @intCast((n + 3) * 2));
+}
+
+fn popupMenu(items: []const struct { id: usize, text: ?[*:0]const u16, checked: bool = false }) usize {
+    const menu = w.CreatePopupMenu() orelse return 0;
+    defer _ = w.DestroyMenu(menu);
+    for (items) |it| {
+        if (it.text) |t| {
+            _ = w.AppendMenuW(menu, w.MF_STRING | (if (it.checked) @as(u32, w.MF_CHECKED) else 0), it.id, t);
+        } else _ = w.AppendMenuW(menu, w.MF_SEPARATOR, 0, null);
+    }
+    var p: w.POINT = .{};
+    _ = w.GetCursorPos(&p);
+    _ = w.SetForegroundWindow(ui.hwnd);
+    ui.menu_open = true;
+    defer ui.menu_open = false;
+    return @intCast(@max(0, w.TrackPopupMenu(menu, w.TPM_RETURNCMD | w.TPM_RIGHTBUTTON, p.x, p.y, 0, ui.hwnd, null)));
+}
+
+fn runMenuChoice(choice: usize) void {
+    switch (choice) {
+        1 => ui.eng.requestRefresh(),
+        2 => setStartAtLogin(!startsAtLogin()),
+        3 => _ = w.PostMessageW(ui.hwnd, w.WM_DESTROY, 0, 0),
+        4 => show(),
+        else => {},
+    }
+}
+
+fn panelMenu() void {
+    runMenuChoice(popupMenu(&.{
+        .{ .id = 1, .text = L("다시 확인") },
+        .{ .id = 2, .text = L("로그인할 때 열기"), .checked = startsAtLogin() },
+        .{ .id = 0, .text = null },
+        .{ .id = 3, .text = L("카사런처 끝내기") },
+    }));
+}
+
+fn trayMenu() void {
+    runMenuChoice(popupMenu(&.{
+        .{ .id = 4, .text = L("카사런처 열기") },
+        .{ .id = 1, .text = L("다시 확인") },
+        .{ .id = 2, .text = L("로그인할 때 열기"), .checked = startsAtLogin() },
+        .{ .id = 0, .text = null },
+        .{ .id = 3, .text = L("카사런처 끝내기") },
+    }));
+}
+
+// --- 알림 영역 아이콘 ---
+
+fn addTray() void {
+    var nid: w.NOTIFYICONDATAW = .{ .hWnd = ui.hwnd, .uFlags = w.NIF_MESSAGE | w.NIF_ICON | w.NIF_TIP | w.NIF_SHOWTIP, .uCallbackMessage = tray_msg };
+    ui.tray_badge = null;
+    nid.hIcon = trayIcon(false);
+    setTip(&nid, "카사런처");
+    ui.tray_added = w.Shell_NotifyIconW(w.NIM_ADD, &nid) != 0;
+    nid.uVersion = 4;
+    _ = w.Shell_NotifyIconW(w.NIM_SETVERSION, &nid);
+    refreshTray();
+}
+
+fn removeTray() void {
+    var nid: w.NOTIFYICONDATAW = .{ .hWnd = ui.hwnd };
+    _ = w.Shell_NotifyIconW(w.NIM_DELETE, &nid);
+}
+
+fn refreshTray() void {
+    if (!ui.tray_added) return;
+    const n = if (ui.state()) |st| st.updates() else 0;
+    const badge = n > 0;
+    if (ui.tray_badge != null and ui.tray_badge.? == badge) return;
+    var nid: w.NOTIFYICONDATAW = .{ .hWnd = ui.hwnd, .uFlags = w.NIF_ICON | w.NIF_TIP | w.NIF_SHOWTIP };
+    nid.hIcon = trayIcon(badge);
+    var tip: [64]u8 = undefined;
+    setTip(&nid, if (badge) std.fmt.bufPrint(&tip, "카사런처 · 업데이트 {d}개", .{n}) catch "카사런처" else "카사런처");
+    _ = w.Shell_NotifyIconW(w.NIM_MODIFY, &nid);
+    ui.tray_badge = badge;
+}
+
+fn setTip(nid: *w.NOTIFYICONDATAW, tip: []const u8) void {
+    const n = std.unicode.utf8ToUtf16Le(nid.szTip[0 .. nid.szTip.len - 1], tip) catch 0;
+    nid.szTip[n] = 0;
+}
+
+fn trayIcon(badge: bool) ?w.HICON {
+    const size = w.GetSystemMetricsForDpi(w.SM_CXSMICON, ui.dpi);
+    var bmp: ?*w.GpBitmap = null;
+    if (w.GdipCreateBitmapFromScan0(size, size, 0, w.PixelFormat32bppARGB, null, &bmp) != 0) return null;
+    defer _ = w.GdipDisposeImage(bmp.?);
+    var g: ?*w.GpGraphics = null;
+    _ = w.GdipGetImageGraphicsContext(bmp.?, &g);
+    defer _ = w.GdipDeleteGraphics(g.?);
+    _ = w.GdipSetSmoothingMode(g.?, 4);
+    _ = w.GdipSetPixelOffsetMode(g.?, 4);
+    _ = w.GdipGraphicsClear(g.?, 0);
+    const f: f32 = @floatFromInt(size);
+    const rect: w.RectF = .{ .x = f * 0.1, .y = f * 0.1, .w = f * 0.8, .h = f * 0.8 };
+    const ink: u32 = if (ui.taskbar_light) 0xFF1F2733 else 0xFFFFFFFF;
+    drawMarkTiles(g.?, rect, f * 0.07, ink);
+    if (badge) {
+        const t = tileRect(rect, arrow_tile);
+        fillEllipse(g.?, .{ .x = t.x - f * 0.02, .y = t.y - f * 0.02, .w = t.w + f * 0.04, .h = t.h + f * 0.04 }, 0xFF4C8DF0);
+    } else drawMarkArrow(g.?, rect, f * 0.085, ink);
+    var icon: ?w.HICON = null;
+    _ = w.GdipCreateHICONFromBitmap(bmp.?, &icon);
+    if (ui.tray_icon) |old| _ = w.DestroyIcon(old);
+    ui.tray_icon = icon;
+    return icon;
+}
+
+// --- 그리기 ---
+
+const Fonts = struct {
+    family: *w.GpFontFamily,
+    title: *w.GpFont,
+    name: *w.GpFont,
+    body: *w.GpFont,
+    small: *w.GpFont,
+    pill: *w.GpFont,
+    big: *w.GpFont,
+
+    fn create() ?Fonts {
+        var family: ?*w.GpFontFamily = null;
+        if (w.GdipCreateFontFamilyFromName(font_face, null, &family) != 0) return null;
+        return .{
+            .family = family.?,
+            .title = font(family.?, 15, 1),
+            .name = font(family.?, 13, 1),
+            .body = font(family.?, 12, 0),
+            .small = font(family.?, 11.5, 0),
+            .pill = font(family.?, 12, 1),
+            .big = font(family.?, 17, 1),
+        };
+    }
+    fn font(family: *w.GpFontFamily, px: f32, style: i32) *w.GpFont {
+        var f: ?*w.GpFont = null;
+        _ = w.GdipCreateFont(family, ui.s(px), style, 2, &f);
+        return f.?;
+    }
+    fn deinit(f: Fonts) void {
+        inline for (.{ f.title, f.name, f.body, f.small, f.pill, f.big }) |x| _ = w.GdipDeleteFont(x);
+        _ = w.GdipDeleteFontFamily(f.family);
+    }
+};
+
+fn paint(hwnd: w.HWND) void {
+    var ps: w.PAINTSTRUCT = undefined;
+    const hdc = w.BeginPaint(hwnd, &ps) orelse return;
+    defer _ = w.EndPaint(hwnd, &ps);
+    var rc: w.RECT = .{};
+    _ = w.GetClientRect(hwnd, &rc);
+    const width = rc.right - rc.left;
+    const height = rc.bottom - rc.top;
+    if (width <= 0 or height <= 0) return;
+
+    const mem = w.CreateCompatibleDC(hdc) orelse return;
+    defer _ = w.DeleteDC(mem);
+    const info: w.BITMAPINFO = .{ .bmiHeader = .{ .biWidth = width, .biHeight = -height } };
+    var bits: ?*anyopaque = null;
+    const bmp = w.CreateDIBSection(hdc, &info, 0, &bits, null, 0) orelse return;
+    defer _ = w.DeleteObject(bmp);
+    const old = w.SelectObject(mem, bmp);
+    defer _ = w.SelectObject(mem, old.?);
+
+    var g_opt: ?*w.GpGraphics = null;
+    if (w.GdipCreateFromHDC(mem, &g_opt) != 0) return;
+    const g = g_opt.?;
+    _ = w.GdipSetSmoothingMode(g, 4);
+    _ = w.GdipSetPixelOffsetMode(g, 4);
+    _ = w.GdipSetTextRenderingHint(g, 4);
+    const fonts = Fonts.create() orelse {
+        _ = w.GdipDeleteGraphics(g);
+        return;
+    };
+    defer fonts.deinit();
+
+    drawPanel(g, mem, fonts, @floatFromInt(width));
+    _ = w.GdipDeleteGraphics(g);
+    _ = w.BitBlt(hdc, 0, 0, width, height, mem, 0, 0, w.SRCCOPY);
+}
+
+fn drawPanel(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, width_px: f32) void {
+    const p = ui.pal();
+    ui.hit_count = 0;
+    _ = w.GdipGraphicsClear(g, p.bg);
+    const st = ui.state();
+    const W = width_px;
+
+    // 머리
+    var y = ui.s(14);
+    drawMarkTile(g, .{ .x = ui.s(16), .y = y, .w = ui.s(28), .h = ui.s(28) });
+    text(g, "카사런처", f.title, p.text, .{ .x = ui.s(54), .y = y - ui.s(2), .w = W - ui.s(110), .h = ui.s(20) }, .near);
+    text(g, summary(st), f.body, p.sub, .{ .x = ui.s(54), .y = y + ui.s(16), .w = W - ui.s(110), .h = ui.s(16) }, .near);
+    const refresh: w.RectF = .{ .x = W - ui.s(16 + 26), .y = y + ui.s(1), .w = ui.s(26), .h = ui.s(26) };
+    const checking = if (st) |v| v.checking else true;
+    if (isHover(.refresh)) fillRound(g, refresh, ui.s(6), p.hairline);
+    drawRefreshGlyph(g, refresh, if (checking) p.accent else p.sub);
+    addHit(refresh, .refresh);
+    y += ui.s(28 + 12);
+
+    if (st) |v| {
+        const n = v.updates();
+        if (n > 0) {
+            const r: w.RectF = .{ .x = ui.s(12), .y = y, .w = W - ui.s(24), .h = ui.s(32) };
+            const busy = v.anyBusyApp();
+            fillRound(g, .{ .x = r.x, .y = r.y + ui.s(2), .w = r.w, .h = r.h }, ui.s(8), 0x22000000 | (p.accent & 0xFFFFFF));
+            fillRound(g, r, ui.s(8), if (isHover(.update_all) and !busy) p.accent_hover else p.accent);
+            var label_buf: [64]u8 = undefined;
+            const label = if (busy) "업데이트하는 중" else std.fmt.bufPrint(&label_buf, "모두 업데이트  ·  {d}", .{n}) catch "모두 업데이트";
+            text(g, label, f.pill, 0xFFFFFFFF, r, .center);
+            if (!busy) addHit(r, .update_all);
+            y += ui.s(32 + 10);
+        }
+        if (v.@"error".len > 0) {
+            const r: w.RectF = .{ .x = ui.s(12), .y = y, .w = W - ui.s(24), .h = ui.s(30) };
+            fillRound(g, r, ui.s(8), p.warn_soft);
+            fillEllipse(g, .{ .x = r.x + ui.s(11), .y = r.y + ui.s(12), .w = ui.s(6), .h = ui.s(6) }, p.warn);
+            text(g, v.@"error", f.small, p.warn, .{ .x = r.x + ui.s(24), .y = r.y, .w = r.w - ui.s(30), .h = r.h }, .near_middle);
+            y += ui.s(30 + 8);
+        }
+        if (v.apps.len == 0) {
+            for (0..3) |_| {
+                placeholderRow(g, .{ .x = ui.s(10), .y = y, .w = W - ui.s(20), .h = ui.s(58) });
+                y += ui.s(58 + 6);
+            }
+        }
+        for (v.apps, 0..) |a, i| {
+            const r: w.RectF = .{ .x = ui.s(10), .y = y, .w = W - ui.s(20), .h = ui.s(58) };
+            drawRow(g, hdc, f, a, i, r);
+            y += ui.s(58 + 6);
+        }
+        y -= ui.s(6);
+    } else {
+        for (0..3) |_| {
+            placeholderRow(g, .{ .x = ui.s(10), .y = y, .w = W - ui.s(20), .h = ui.s(58) });
+            y += ui.s(58 + 6);
+        }
+        y -= ui.s(6);
+    }
+
+    // 바닥
+    y += ui.s(10);
+    var when_buf: [64]u8 = undefined;
+    text(g, checkedText(st, &when_buf), f.small, p.sub, .{ .x = ui.s(16), .y = y, .w = W - ui.s(80), .h = ui.s(22) }, .near_middle);
+    const menu: w.RectF = .{ .x = W - ui.s(16 + 26), .y = y, .w = ui.s(26), .h = ui.s(22) };
+    if (isHover(.menu)) fillRound(g, menu, ui.s(6), p.hairline);
+    for (0..3) |k| {
+        const dx: f32 = @floatFromInt(k);
+        fillEllipse(g, .{ .x = menu.x + ui.s(7 + dx * 5), .y = menu.y + ui.s(9.5), .w = ui.s(3), .h = ui.s(3) }, p.sub);
+    }
+    addHit(menu, .menu);
+}
+
+fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.RectF) void {
+    const p = ui.pal();
+    const hovered = isHover(.{ .row = i }) or isHover(.{ .install = i });
+    fillRound(g, r, ui.s(10), if (hovered) p.card_hover else p.card);
+    addHit(r, .{ .row = i });
+
+    const icon: w.RectF = .{ .x = r.x + ui.s(10), .y = r.y + ui.s(9), .w = ui.s(40), .h = ui.s(40) };
+    if (!drawAppIcon(g, hdc, a, icon)) drawMonogram(g, f, a, icon);
+
+    const tx = icon.x + icon.w + ui.s(12);
+    const tw = r.w - (tx - r.x) - ui.s(84);
+    const name_w = measure(g, a.name, f.name);
+    text(g, a.name, f.name, p.text, .{ .x = tx, .y = r.y + ui.s(9), .w = tw, .h = ui.s(19) }, .near);
+    if (a.status == .up_to_date) if (a.installed) |v| {
+        text(g, v, f.small, p.sub, .{ .x = tx + name_w + ui.s(4), .y = r.y + ui.s(10.5), .w = ui.s(80), .h = ui.s(17) }, .near);
+    };
+
+    const detail_rect: w.RectF = .{ .x = tx, .y = r.y + ui.s(29), .w = tw, .h = ui.s(17) };
+    var buf: [160]u8 = undefined;
+    switch (a.phase) {
+        .downloading, .queued, .verifying, .installing => {
+            text(g, phaseText(a, &buf), f.small, p.accent, detail_rect, .near);
+            const bar: w.RectF = .{ .x = tx, .y = r.y + ui.s(48), .w = @min(tw, ui.s(180)), .h = ui.s(3) };
+            fillRound(g, bar, bar.h / 2, p.accent_soft);
+            if (a.phase == .downloading) if (a.progress) |v| {
+                fillRound(g, .{ .x = bar.x, .y = bar.y, .w = @max(bar.h, bar.w * @as(f32, @floatCast(v))), .h = bar.h }, bar.h / 2, p.accent);
+            };
+            if (a.phase != .downloading or a.progress == null) {
+                const t: f32 = @floatFromInt(@mod(ui.nowMs(), 1800));
+                const phase = if (t < 900) t / 900 else 2 - t / 900;
+                fillRound(g, .{ .x = bar.x + bar.w * 0.7 * phase, .y = bar.y, .w = bar.w * 0.3, .h = bar.h }, bar.h / 2, p.accent);
+            }
+        },
+        .waiting_quit => text(g, "앱을 끄면 바로 바꿔 넣어요", f.small, p.sub, detail_rect, .near),
+        .idle => if (a.status == .failed and a.message.len > 0) {
+            text(g, a.message, f.small, p.warn, detail_rect, .near);
+        } else if (a.status == .update_available and a.installed != null and a.latest != null) {
+            const from_w = measure(g, a.installed.?, f.small);
+            text(g, a.installed.?, f.small, p.sub, detail_rect, .near);
+            const ax = tx + from_w + ui.s(5);
+            const ay = detail_rect.y + ui.s(8.5);
+            line(g, &.{ .{ .x = ax, .y = ay }, .{ .x = ax + ui.s(8), .y = ay } }, ui.s(1.3), p.sub);
+            line(g, &.{ .{ .x = ax + ui.s(5), .y = ay - ui.s(3) }, .{ .x = ax + ui.s(8), .y = ay }, .{ .x = ax + ui.s(5), .y = ay + ui.s(3) } }, ui.s(1.3), p.sub);
+            text(g, a.latest.?, f.small, p.accent, .{ .x = ax + ui.s(13), .y = detail_rect.y, .w = tw, .h = detail_rect.h }, .near);
+        } else {
+            const line_text = if (a.status == .not_installed and a.size > 0)
+                std.fmt.bufPrint(&buf, "{s} · {s}", .{ a.tagline, sizeText(a.size, buf[100..]) }) catch a.tagline
+            else
+                a.tagline;
+            text(g, line_text, f.small, p.sub, detail_rect, .near);
+        },
+    }
+
+    const pill: w.RectF = .{ .x = r.x + r.w - ui.s(10 + 64), .y = r.y + ui.s(16), .w = ui.s(64), .h = ui.s(26) };
+    switch (a.phase) {
+        .downloading, .queued, .verifying, .installing => drawSpinner(g, .{ .x = pill.x + pill.w - ui.s(20), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.accent),
+        else => switch (a.status) {
+            .update_available => pillButton(g, f, pill, "업데이트", true, i),
+            .not_installed => pillButton(g, f, pill, "설치", false, i),
+            .failed => if (a.latest != null) pillButton(g, f, pill, "다시", false, i),
+            .up_to_date => drawCheck(g, .{ .x = pill.x + pill.w - ui.s(18), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.good),
+            .unreleased => text(g, "준비 중", f.small, p.sub, pill, .far_middle),
+            .unknown => text(g, "확인 못 함", f.small, p.sub, pill, .far_middle),
+            else => {},
+        },
+    }
+}
+
+fn pillButton(g: *w.GpGraphics, f: Fonts, r: w.RectF, label: []const u8, filled: bool, i: usize) void {
+    const p = ui.pal();
+    const hover = isHover(.{ .install = i });
+    if (filled) {
+        fillRound(g, r, ui.s(6), if (hover) p.accent_hover else p.accent);
+        text(g, label, f.pill, 0xFFFFFFFF, r, .center);
+    } else {
+        fillRound(g, r, ui.s(6), if (hover) (p.accent_soft & 0xFFFFFF) | 0x33000000 else p.accent_soft);
+        text(g, label, f.pill, p.accent, r, .center);
+    }
+    addHit(r, .{ .install = i });
+}
+
+fn placeholderRow(g: *w.GpGraphics, r: w.RectF) void {
+    const p = ui.pal();
+    fillRound(g, r, ui.s(10), p.card);
+    fillRound(g, .{ .x = r.x + ui.s(13), .y = r.y + ui.s(12), .w = ui.s(34), .h = ui.s(34) }, ui.s(9), p.hairline);
+    fillRound(g, .{ .x = r.x + ui.s(62), .y = r.y + ui.s(17), .w = ui.s(90), .h = ui.s(9) }, ui.s(4.5), p.hairline);
+    fillRound(g, .{ .x = r.x + ui.s(62), .y = r.y + ui.s(33), .w = ui.s(150), .h = ui.s(7) }, ui.s(3.5), p.hairline);
+}
+
+fn summary(st: ?StateView) []const u8 {
+    const v = st orelse return "앱을 확인하는 중";
+    if (v.checking) {
+        var seen = false;
+        for (v.apps) |a| if (a.status != .checking) {
+            seen = true;
+        };
+        if (!seen) return "앱을 확인하는 중";
+    }
+    const n = v.updates();
+    if (n > 0) {
+        const S = struct {
+            var buf: [48]u8 = undefined;
+        };
+        return std.fmt.bufPrint(&S.buf, "업데이트 {d}개가 있어요", .{n}) catch "업데이트가 있어요";
+    }
+    if (v.anyUnknown()) return "최신 판을 확인하지 못했어요";
+    for (v.apps) |a| if (a.installed != null) return "모두 최신이에요";
+    return "설치할 앱을 골라요";
+}
+
+fn checkedText(st: ?StateView, buf: []u8) []const u8 {
+    const v = st orelse return "";
+    if (v.checking) return "확인하는 중";
+    if (v.checked_at_ms <= 0) return "";
+    const ago = @divTrunc(ui.nowMs() - v.checked_at_ms, 1000);
+    if (ago < 60) return "방금 확인했어요";
+    if (ago < 3600) return std.fmt.bufPrint(buf, "{d}분 전 확인", .{@divTrunc(ago, 60)}) catch "";
+    return std.fmt.bufPrint(buf, "{d}시간 전 확인", .{@divTrunc(ago, 3600)}) catch "";
+}
+
+fn phaseText(a: AppView, buf: []u8) []const u8 {
+    return switch (a.phase) {
+        .queued => "차례를 기다리는 중",
+        .verifying => "확인하는 중",
+        .installing => "설치하는 중 · 관리자 승인을 눌러 주세요",
+        .downloading => if (a.progress) |p| blk: {
+            var done_buf: [24]u8 = undefined;
+            var total_buf: [24]u8 = undefined;
+            const done: u64 = @intFromFloat(@as(f64, @floatFromInt(a.size)) * p);
+            break :blk std.fmt.bufPrint(buf, "받는 중 {d}% · {s} / {s}", .{ @as(u32, @intFromFloat(p * 100)), sizeText(done, &done_buf), sizeText(a.size, &total_buf) }) catch "받는 중";
+        } else "받는 중",
+        else => "",
+    };
+}
+
+fn sizeText(bytes: u64, buf: []u8) []const u8 {
+    const b: f64 = @floatFromInt(bytes);
+    if (b >= 1e6) return std.fmt.bufPrint(buf, "{d:.1} MB", .{b / 1e6}) catch "";
+    return std.fmt.bufPrint(buf, "{d} KB", .{@as(u64, @intFromFloat(b / 1e3))}) catch "";
+}
+
+// --- 맞히기 ---
+
+fn addHit(r: w.RectF, a: Action) void {
+    if (ui.hit_count == ui.hits.len) return;
+    ui.hits[ui.hit_count] = .{ .rect = r, .action = a };
+    ui.hit_count += 1;
+}
+
+/// 나중에 그린 것이 위다 — 줄 위의 단추가 줄보다 먼저 맞는다.
+fn hitAt(pt: w.POINT) ?Action {
+    const x: f32 = @floatFromInt(pt.x);
+    const y: f32 = @floatFromInt(pt.y);
+    var i = ui.hit_count;
+    while (i > 0) {
+        i -= 1;
+        const r = ui.hits[i].rect;
+        if (x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h) return ui.hits[i].action;
+    }
+    return null;
+}
+
+fn isHover(a: Action) bool {
+    return sameAction(ui.hover, a);
+}
+
+fn sameAction(a: ?Action, b: ?Action) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return switch (a.?) {
+        .install => |i| b.? == .install and b.?.install == i,
+        .row => |i| b.? == .row and b.?.row == i,
+        else => std.meta.activeTag(a.?) == std.meta.activeTag(b.?),
+    };
+}
+
+// --- 그림 조각 ---
+
+const arrow_tile: w.RectF = .{ .x = 0.56, .y = 0.56, .w = 0.44, .h = 0.44 };
+const mark_tiles = [_]w.RectF{
+    .{ .x = 0, .y = 0, .w = 0.44, .h = 0.44 },
+    .{ .x = 0.56, .y = 0, .w = 0.44, .h = 0.44 },
+    .{ .x = 0, .y = 0.56, .w = 0.44, .h = 0.44 },
+};
+
+fn tileRect(r: w.RectF, t: w.RectF) w.RectF {
+    return .{ .x = r.x + t.x * r.w, .y = r.y + t.y * r.h, .w = t.w * r.w, .h = t.h * r.h };
+}
+
+fn drawMarkTiles(g: *w.GpGraphics, r: w.RectF, radius: f32, color: u32) void {
+    for (mark_tiles) |t| fillRound(g, tileRect(r, t), radius, color);
+}
+
+fn drawMarkArrow(g: *w.GpGraphics, r: w.RectF, width: f32, color: u32) void {
+    const t = tileRect(r, arrow_tile);
+    const cx = t.x + t.w / 2;
+    line(g, &.{ .{ .x = cx, .y = t.y + t.h * 0.12 }, .{ .x = cx, .y = t.y + t.h * 0.82 } }, width, color);
+    line(g, &.{ .{ .x = cx - t.w * 0.30, .y = t.y + t.h * 0.56 }, .{ .x = cx, .y = t.y + t.h * 0.86 }, .{ .x = cx + t.w * 0.30, .y = t.y + t.h * 0.56 } }, width, color);
+}
+
+fn drawMarkTile(g: *w.GpGraphics, r: w.RectF) void {
+    fillRound(g, .{ .x = r.x, .y = r.y + ui.s(1.5), .w = r.w, .h = r.h }, r.w * 0.28, 0x402356B8);
+    fillRoundGradient(g, r, r.w * 0.28, 0xFF4A8AF0, 0xFF2356B8);
+    const inner: w.RectF = .{ .x = r.x + r.w * 0.24, .y = r.y + r.h * 0.24, .w = r.w * 0.52, .h = r.h * 0.52 };
+    drawMarkTiles(g, inner, r.w * 0.05, 0xFFFFFFFF);
+    drawMarkArrow(g, inner, r.w * 0.075, 0xEBFFFFFF);
+}
+
+fn drawMonogram(g: *w.GpGraphics, f: Fonts, a: AppView, r: w.RectF) void {
+    const colors: [2]u32 = if (std.mem.eql(u8, a.id, "kasaterm"))
+        .{ 0xFF3D7FE6, 0xFF2353B0 }
+    else if (std.mem.eql(u8, a.id, "kasadesk"))
+        .{ 0xFF2FB3A3, 0xFF1D7F86 }
+    else if (std.mem.eql(u8, a.id, "kasalite"))
+        .{ 0xFF7C8DA8, 0xFF4D5D78 }
+    else if (std.mem.eql(u8, a.id, "kasa-studio"))
+        .{ 0xFFE07AA5, 0xFFA94B86 }
+    else
+        .{ 0xFF8A7CE0, 0xFF5A4DB0 };
+    const inset = r.w * 0.08;
+    const tile: w.RectF = .{ .x = r.x + inset, .y = r.y + inset, .w = r.w - 2 * inset, .h = r.h - 2 * inset };
+    const alpha: u32 = if (a.status == .unreleased) 0x8C000000 else 0xFF000000;
+    fillRoundGradient(g, tile, tile.w * 0.26, alpha | (colors[0] & 0xFFFFFF), alpha | (colors[1] & 0xFFFFFF));
+    const first_len = std.unicode.utf8ByteSequenceLength(a.name[0]) catch 1;
+    text(g, a.name[0..@min(first_len, a.name.len)], f.big, 0xFFFFFFFF, tile, .center);
+}
+
+fn drawAppIcon(g: *w.GpGraphics, hdc: w.HDC, a: AppView, r: w.RectF) bool {
+    const path = a.path orelse return false;
+    const icon = iconFor(path, @intFromFloat(r.w)) orelse return false;
+    _ = w.GdipFlush(g, 1);
+    return w.DrawIconEx(hdc, @intFromFloat(r.x), @intFromFloat(r.y), icon, @intFromFloat(r.w), @intFromFloat(r.h), 0, null, w.DI_NORMAL) != 0;
+}
+
+fn iconFor(path: []const u8, size: i32) ?w.HICON {
+    if (ui.icons.get(path)) |hit| return hit;
+    var buf: [1024]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&buf, path) catch return null;
+    if (n >= buf.len) return null;
+    buf[n] = 0;
+    var icon: ?w.HICON = null;
+    const got = w.PrivateExtractIconsW(buf[0..n :0], 0, size, size, &icon, null, 1, 0);
+    const value: ?w.HICON = if (got == 1 and got != 0xFFFFFFFF) icon else null;
+    const key = ui.gpa.dupe(u8, path) catch return value;
+    ui.icons.put(ui.gpa, key, value) catch {};
+    return value;
+}
+
+fn drawRefreshGlyph(g: *w.GpGraphics, r: w.RectF, color: u32) void {
+    var path: ?*w.GpPath = null;
+    _ = w.GdipCreatePath(0, &path);
+    defer _ = w.GdipDeletePath(path.?);
+    const c = ui.s(6.5);
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+    const spin: f32 = if (ui.state()) |v| (if (v.checking) @floatFromInt(@mod(@divTrunc(ui.nowMs(), 4), 360)) else 0) else 0;
+    _ = w.GdipAddPathArc(path.?, cx - c, cy - c, 2 * c, 2 * c, -60 + spin, 290);
+    var pen: ?*w.GpPen = null;
+    _ = w.GdipCreatePen1(color, ui.s(1.6), 2, &pen);
+    defer _ = w.GdipDeletePen(pen.?);
+    _ = w.GdipSetPenStartCap(pen.?, 2);
+    _ = w.GdipSetPenEndCap(pen.?, 2);
+    _ = w.GdipDrawPath(g, pen.?, path.?);
+    const ang = std.math.degreesToRadians(-60 + spin);
+    const ex = cx + c * @cos(ang);
+    const ey = cy + c * @sin(ang);
+    line(g, &.{ .{ .x = ex - ui.s(3.2), .y = ey - ui.s(1.2) }, .{ .x = ex, .y = ey }, .{ .x = ex + ui.s(0.6), .y = ey - ui.s(3.4) } }, ui.s(1.6), color);
+}
+
+fn drawCheck(g: *w.GpGraphics, r: w.RectF, color: u32) void {
+    fillEllipse(g, r, color);
+    line(g, &.{ .{ .x = r.x + r.w * 0.28, .y = r.y + r.h * 0.52 }, .{ .x = r.x + r.w * 0.44, .y = r.y + r.h * 0.68 }, .{ .x = r.x + r.w * 0.73, .y = r.y + r.h * 0.36 } }, r.w * 0.12, 0xFFFFFFFF);
+}
+
+fn drawSpinner(g: *w.GpGraphics, r: w.RectF, color: u32) void {
+    var path: ?*w.GpPath = null;
+    _ = w.GdipCreatePath(0, &path);
+    defer _ = w.GdipDeletePath(path.?);
+    const spin: f32 = @floatFromInt(@mod(@divTrunc(ui.nowMs(), 3), 360));
+    _ = w.GdipAddPathArc(path.?, r.x + 1, r.y + 1, r.w - 2, r.h - 2, spin, 270);
+    var pen: ?*w.GpPen = null;
+    _ = w.GdipCreatePen1(color, ui.s(1.8), 2, &pen);
+    defer _ = w.GdipDeletePen(pen.?);
+    _ = w.GdipSetPenStartCap(pen.?, 2);
+    _ = w.GdipSetPenEndCap(pen.?, 2);
+    _ = w.GdipDrawPath(g, pen.?, path.?);
+}
+
+fn roundPath(r: w.RectF, radius: f32) ?*w.GpPath {
+    var path: ?*w.GpPath = null;
+    if (w.GdipCreatePath(0, &path) != 0) return null;
+    const d = @min(radius * 2, @min(r.w, r.h));
+    _ = w.GdipAddPathArc(path.?, r.x, r.y, d, d, 180, 90);
+    _ = w.GdipAddPathArc(path.?, r.x + r.w - d, r.y, d, d, 270, 90);
+    _ = w.GdipAddPathArc(path.?, r.x + r.w - d, r.y + r.h - d, d, d, 0, 90);
+    _ = w.GdipAddPathArc(path.?, r.x, r.y + r.h - d, d, d, 90, 90);
+    _ = w.GdipClosePathFigure(path.?);
+    return path;
+}
+
+fn fillRound(g: *w.GpGraphics, r: w.RectF, radius: f32, color: u32) void {
+    const path = roundPath(r, radius) orelse return;
+    defer _ = w.GdipDeletePath(path);
+    var brush: ?*w.GpBrush = null;
+    _ = w.GdipCreateSolidFill(color, &brush);
+    defer _ = w.GdipDeleteBrush(brush.?);
+    _ = w.GdipFillPath(g, brush.?, path);
+}
+
+fn fillRoundGradient(g: *w.GpGraphics, r: w.RectF, radius: f32, top: u32, bottom: u32) void {
+    const path = roundPath(r, radius) orelse return;
+    defer _ = w.GdipDeletePath(path);
+    var brush: ?*w.GpBrush = null;
+    _ = w.GdipCreateLineBrush(&.{ .x = r.x, .y = r.y - 1 }, &.{ .x = r.x + r.w, .y = r.y + r.h + 1 }, top, bottom, 0, &brush);
+    defer _ = w.GdipDeleteBrush(brush.?);
+    _ = w.GdipFillPath(g, brush.?, path);
+}
+
+fn fillEllipse(g: *w.GpGraphics, r: w.RectF, color: u32) void {
+    var brush: ?*w.GpBrush = null;
+    _ = w.GdipCreateSolidFill(color, &brush);
+    defer _ = w.GdipDeleteBrush(brush.?);
+    _ = w.GdipFillEllipse(g, brush.?, r.x, r.y, r.w, r.h);
+}
+
+fn line(g: *w.GpGraphics, pts: []const w.PointF, width: f32, color: u32) void {
+    var pen: ?*w.GpPen = null;
+    _ = w.GdipCreatePen1(color, width, 2, &pen);
+    defer _ = w.GdipDeletePen(pen.?);
+    _ = w.GdipSetPenStartCap(pen.?, 2);
+    _ = w.GdipSetPenEndCap(pen.?, 2);
+    _ = w.GdipSetPenLineJoin(pen.?, 2);
+    _ = w.GdipDrawLines(g, pen.?, pts.ptr, @intCast(pts.len));
+}
+
+const Align = enum { near, center, near_middle, far_middle };
+
+fn text(g: *w.GpGraphics, s: []const u8, font: *w.GpFont, color: u32, r: w.RectF, al: Align) void {
+    var buf: [512]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&buf, s) catch return;
+    var fmt: ?*w.GpStringFormat = null;
+    _ = w.GdipCreateStringFormat(0x1000, 0, &fmt);
+    defer _ = w.GdipDeleteStringFormat(fmt.?);
+    _ = w.GdipSetStringFormatTrimming(fmt.?, 3);
+    const h: i32 = switch (al) {
+        .near, .near_middle => 0,
+        .center => 1,
+        .far_middle => 2,
+    };
+    const v: i32 = switch (al) {
+        .near => 0,
+        else => 1,
+    };
+    _ = w.GdipSetStringFormatAlign(fmt.?, h);
+    _ = w.GdipSetStringFormatLineAlign(fmt.?, v);
+    var brush: ?*w.GpBrush = null;
+    _ = w.GdipCreateSolidFill(color, &brush);
+    defer _ = w.GdipDeleteBrush(brush.?);
+    _ = w.GdipDrawString(g, &buf, @intCast(n), font, &r, fmt.?, brush.?);
+}
+
+fn measure(g: *w.GpGraphics, s: []const u8, font: *w.GpFont) f32 {
+    var buf: [512]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&buf, s) catch return 0;
+    var fmt: ?*w.GpStringFormat = null;
+    _ = w.GdipCreateStringFormat(0x1000 | 0x0800, 0, &fmt);
+    defer _ = w.GdipDeleteStringFormat(fmt.?);
+    var out: w.RectF = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+    _ = w.GdipMeasureString(g, &buf, @intCast(n), font, &.{ .x = 0, .y = 0, .w = 4000, .h = 200 }, fmt.?, &out, null, null);
+    return out.w;
+}

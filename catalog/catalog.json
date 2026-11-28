@@ -9,7 +9,7 @@
       "tag_prefix": "v",
       "prerelease": true,
       "macos": { "asset": "kasaterm-v*.dmg", "bundle": "kasaterm.app", "team": "L366799VND" },
-      "windows": { "asset": "kasaterm-v*-windows-x86_64.msi", "display_name": "kasaterm" }
+      "windows": { "asset": "kasaterm-v*-windows-x86_64.msi", "display_name": "kasaterm", "exe": "bin\\kasaterm.exe" }
     },
     {
       "id": "kasadesk",
@@ -19,7 +19,7 @@
       "tag_prefix": "v",
       "prerelease": false,
       "macos": { "asset": "KasaDesk-*-macos-arm64.dmg", "bundle": "KasaDesk.app", "team": "L366799VND" },
-      "windows": { "asset": "KasaDesk-*-windows-x86_64.msi", "display_name": "KasaDesk" }
+      "windows": { "asset": "KasaDesk-*-windows-x86_64.msi", "display_name": "KasaDesk", "exe": "kasadesk.exe" }
     },
     {
       "id": "kasalite",
@@ -29,7 +29,7 @@
       "tag_prefix": "lite-v",
       "prerelease": false,
       "macos": { "asset": "KasaLite-*-macos-arm64.dmg", "bundle": "KasaLite.app" },
-      "windows": { "asset": "KasaLite-*-windows-x86_64.msi", "display_name": "KasaLite" }
+      "windows": { "asset": "KasaLite-*-windows-x86_64.msi", "display_name": "KasaLite", "exe": "bin\\kasaterm-lite.exe" }
     },
     {
       "id": "kasa-studio",
@@ -39,7 +39,7 @@
       "tag_prefix": "v",
       "prerelease": false,
       "macos": { "asset": "KasaStudio-*-macos-arm64.dmg", "bundle": "Kasa Studio.app" },
-      "windows": { "asset": "KasaStudio-*-windows-x86_64.msi", "display_name": "Kasa Studio" }
+      "windows": { "asset": "KasaStudio-*-windows-x86_64.msi", "display_name": "Kasa Studio", "exe": "KasaStudio.exe" }
     }
   ]
 }

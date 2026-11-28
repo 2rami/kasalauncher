@@ -72,7 +72,7 @@ private struct Header: View {
     }
 
     private var summary: String {
-        if state.checking && state.apps.isEmpty { return "앱을 확인하는 중" }
+        if state.checking && state.apps.allSatisfy({ $0.status == .checking }) { return "앱을 확인하는 중" }
         let n = state.updates.count
         if n > 0 { return "업데이트 \(n)개가 있어요" }
         if state.apps.contains(where: { $0.status == .unknown }) { return "최신 판을 확인하지 못했어요" }

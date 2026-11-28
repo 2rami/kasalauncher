@@ -40,6 +40,22 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(lib);
     b.installFile("include/kasalauncher.h", "include/kasalauncher.h");
 
+    if (target.result.os.tag == .windows) {
+        const gui = b.addExecutable(.{
+            .name = "KasaLauncher",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/winui.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        gui.subsystem = .windows;
+        gui.root_module.addWin32ResourceFile(.{ .file = b.path("windows/app.rc") });
+        gui.root_module.addAnonymousImport("catalog.json", .{ .root_source_file = b.path("catalog/catalog.json") });
+        for ([_][]const u8{ "user32", "gdi32", "gdiplus", "dwmapi", "shell32", "advapi32" }) |lib_name| gui.root_module.linkSystemLibrary(lib_name, .{});
+        b.installArtifact(gui);
+    }
+
     const run_cli = b.addRunArtifact(cli);
     run_cli.addPassthruArgs();
     b.step("run", "엔진을 화면 없이 돌린다").dependOn(&run_cli.step);
