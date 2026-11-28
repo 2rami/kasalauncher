@@ -32,7 +32,8 @@ pub const Fetched = struct {
 };
 
 /// 릴리스 목록을 받는다. 지난번 응답과 ETag 를 `cache_dir/releases/` 에 두고 조건부로 묻는다 — 바뀌지 않았으면(304)
-/// GitHub 의 시간당 한도(무인증 60회, 같은 집의 기기들이 나눠 쓴다)를 쓰지 않는다. 한도에 걸리면 받아 둔 목록을 쓴다.
+/// 몸통을 다시 받지 않는다. 무인증 요청은 304 도 시간당 한도(60회, 같은 집의 기기들이 나눠 쓴다)를 쓰므로 확인은 띄엄띄엄
+/// 하고, 한도에 걸리면 받아 둔 목록을 쓴다.
 /// `client` 는 한 번의 확인 동안 앱들이 같이 쓴다 — 만들 때마다 시스템 인증서를 다시 읽는다(Windows 에서 느리다).
 pub fn fetchReleases(arena: std.mem.Allocator, client: *std.http.Client, repo: []const u8, cache_dir: []const u8) !Fetched {
     const io = client.io;

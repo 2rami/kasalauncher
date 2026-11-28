@@ -314,6 +314,7 @@ fn poll() void {
         refreshTray();
     }
     const st = ui.state() orelse return;
+    if (!st.busy() and st.checked_at_ms > 0 and ui.nowMs() - st.checked_at_ms > 30 * 60 * 1000) ui.eng.requestRefresh();
     const visible = w.IsWindowVisible(ui.hwnd) != 0;
     // 돌고 있는 표시(새로 고침·받기)는 판이 보일 때만 부드럽게 다시 그린다.
     if (visible and st.busy()) _ = w.InvalidateRect(ui.hwnd, null, 0);

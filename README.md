@@ -8,7 +8,7 @@
 | 자리 | 내용 |
 |---|---|
 | `src/engine.zig` | 앱마다 설치된 판·최신 판·진행 상태. 뒤 일꾼 하나가 확인과 설치를 차례로 한다 |
-| `src/github.zig` | 최신 판은 각 앱의 GitHub 릴리스에서 읽는다. 응답과 ETag 를 캐시해 바뀌지 않았으면 한도를 쓰지 않는다 |
+| `src/github.zig` | 최신 판은 각 앱의 GitHub 릴리스에서 읽는다. 응답과 ETag 를 캐시하고, 한도(무인증 시간당 60회)에 걸리면 캐시를 쓴다 |
 | `src/download.zig` | 받으면서 sha256 을 세고 GitHub 가 알려 준 값과 같을 때만 쓴다 |
 | `src/macos.zig` | dmg 를 붙여 `.app` 을 꺼내고 서명 팀을 확인한 뒤 바꿔 넣는다. 옛 판은 `.이름.app.previous` 로 남는다 |
 | `src/windows.zig` | 설치 목록(Uninstall 키)에서 판을 읽고, MSI 를 관리자 승인으로 설치한다 |
