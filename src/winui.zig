@@ -229,6 +229,7 @@ const Ui = struct {
     hit_count: usize = 0,
     hover: ?Action = null,
     tray_added: bool = false,
+    tray_v4: bool = false,
     tray_badge: ?bool = null,
     tray_icon: ?w.HICON = null,
     icons: std.StringHashMapUnmanaged(?w.HICON) = .empty,
@@ -392,7 +393,10 @@ fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi)
         tray_msg => {
             const event: u32 = @intCast(lp & 0xFFFF);
             switch (event) {
-                w.NIN_SELECT, w.NIN_KEYSELECT, w.WM_LBUTTONUP => toggle(),
+                // 버전 4 면 알림 영역이 왼쪽 클릭마다 WM_LBUTTONUP 뒤에 NIN_SELECT 를 또 보낸다 —
+                // 둘 다 받으면 열렸다가 바로 닫힌다. WM_LBUTTONUP 은 버전 4 를 못 받은 옛 알림 영역 몫.
+                w.NIN_SELECT, w.NIN_KEYSELECT => toggle(),
+                w.WM_LBUTTONUP => if (!ui.tray_v4) toggle(),
                 w.WM_CONTEXTMENU => trayMenu(),
                 else => {},
             }
@@ -660,7 +664,7 @@ fn addTray() void {
     setTip(&nid, ui.look.t("name"));
     ui.tray_added = w.Shell_NotifyIconW(w.NIM_ADD, &nid) != 0;
     nid.uVersion = 4;
-    _ = w.Shell_NotifyIconW(w.NIM_SETVERSION, &nid);
+    ui.tray_v4 = w.Shell_NotifyIconW(w.NIM_SETVERSION, &nid) != 0;
     refreshTray();
 }
 
