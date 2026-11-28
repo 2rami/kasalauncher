@@ -167,6 +167,28 @@ fn eqlIgnoreCaseUtf16(a: []const u16, b: []const u16) bool {
     return true;
 }
 
+extern "kernel32" fn GetComputerNameW(buf: [*]u16, size: *u32) callconv(.winapi) i32;
+
+pub fn openUrl(gpa: std.mem.Allocator, io: Io, url: []const u8) !void {
+    _ = io;
+    const url16 = try std.unicode.utf8ToUtf16LeAllocZ(gpa, url);
+    defer gpa.free(url16);
+    var info: SHELLEXECUTEINFOW = .{
+        .lpVerb = std.unicode.utf8ToUtf16LeStringLiteral("open"),
+        .lpFile = url16,
+        .nShow = 1,
+    };
+    if (ShellExecuteExW(&info) == 0) return error.CommandFailed;
+}
+
+pub fn deviceName(arena: std.mem.Allocator, io: Io) []const u8 {
+    _ = io;
+    var buf: [64]u16 = undefined;
+    var len: u32 = buf.len;
+    if (GetComputerNameW(&buf, &len) == 0) return "Windows";
+    return std.unicode.utf16LeToUtf8Alloc(arena, buf[0..len]) catch "Windows";
+}
+
 /// 관리자 승인으로 `msiexec /i … /qn /norestart` 를 띄우고 끝날 때까지 기다린다.
 pub fn install(gpa: std.mem.Allocator, io: Io, msi: []const u8) !void {
     _ = io;

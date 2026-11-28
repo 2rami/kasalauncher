@@ -11,6 +11,14 @@ pub fn isRunning(_: std.mem.Allocator, _: Io, _: []const u8) bool {
     return false;
 }
 
+pub fn openUrl(_: std.mem.Allocator, _: Io, _: []const u8) !void {
+    return error.UnsupportedPlatform;
+}
+
+pub fn deviceName(_: std.mem.Allocator, _: Io) []const u8 {
+    return "기기";
+}
+
 pub fn install(_: std.mem.Allocator, _: Io, _: []const u8, _: []const u8, _: []const u8, _: []const u8) !void {
     return error.UnsupportedPlatform;
 }

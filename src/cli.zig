@@ -1,26 +1,97 @@
-//! `kasalauncher-cli status|install <id>|install-all` — 화면 없이 엔진을 그대로 돌린다.
+//! `kasalauncher-cli` — 화면 없이 엔진과 내 기기 묶음을 그대로 돌린다.
+//!
+//!   status | install <id> | install-all
+//!   login <계정>            비밀번호는 표준 입력 첫 줄(화면은 Google·GitHub 로 로그인한다)
+//!   logout
+//!   agent [초]              이 기기 판을 올리고 맡겨진 일을 받는다. 바뀔 때마다 상태 한 줄
+//!   remote-install <기기 id> [앱 id]
+//!
 //! `KASALAUNCHER_APPS_DIR` 를 주면 그 폴더만 보고 거기에 설치한다(시험할 때 실제 앱을 건드리지 않는다).
+//! `KASALAUNCHER_CONFIG_DIR`·`KASALAUNCHER_GATEWAY` 로 로그인 자리와 관문을 바꾼다.
 const std = @import("std");
 const Io = std.Io;
 const engine = @import("engine.zig");
+const fleet = @import("fleet.zig");
+const platform = @import("platform.zig");
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
-    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
     const cmd = if (args.len > 1) args[1] else "status";
+    const env = init.environ_map;
 
-    const home = init.environ_map.get("HOME") orelse init.environ_map.get("USERPROFILE") orelse return error.NoHome;
-    const cache = init.environ_map.get("KASALAUNCHER_CACHE_DIR") orelse if (init.environ_map.get("LOCALAPPDATA")) |local|
-        try std.fmt.allocPrint(init.arena.allocator(), "{s}\\KasaLauncher", .{local})
+    const home = env.get("HOME") orelse env.get("USERPROFILE") orelse return error.NoHome;
+    const local = env.get("LOCALAPPDATA");
+    const cache = env.get("KASALAUNCHER_CACHE_DIR") orelse if (local) |l|
+        try std.fmt.allocPrint(arena, "{s}\\KasaLauncher", .{l})
     else
-        try std.fmt.allocPrint(init.arena.allocator(), "{s}/Library/Caches/KasaLauncher", .{home});
+        try std.fmt.allocPrint(arena, "{s}/Library/Caches/KasaLauncher", .{home});
+    const config = env.get("KASALAUNCHER_CONFIG_DIR") orelse if (local) |l|
+        try std.fmt.allocPrint(arena, "{s}\\KasaLauncher", .{l})
+    else
+        try std.fmt.allocPrint(arena, "{s}/Library/Application Support/KasaLauncher", .{home});
     const e = try engine.Engine.create(gpa, io, .{
-        .apps_dir = init.environ_map.get("KASALAUNCHER_APPS_DIR"),
+        .apps_dir = env.get("KASALAUNCHER_APPS_DIR"),
         .cache_dir = cache,
         .home = home,
     });
     defer e.destroy();
+    const f = try fleet.Fleet.create(gpa, io, e, .{
+        .gateway = env.get("KASALAUNCHER_GATEWAY") orelse fleet.default_gateway,
+        .config_dir = config,
+        .device_name = env.get("KASALAUNCHER_DEVICE_NAME") orelse platform.deviceName(arena, io),
+    });
+    defer f.destroy();
+
+    var buf: [4096]u8 = undefined;
+    var out = Io.File.stdout().writer(io, &buf);
+    const w = &out.interface;
+
+    if (std.mem.eql(u8, cmd, "login")) {
+        if (args.len < 3) return error.MissingAccount;
+        var in_buf: [1024]u8 = undefined;
+        var in = Io.File.stdin().reader(io, &in_buf);
+        const line = (try in.interface.takeDelimiter('\n')) orelse "";
+        try f.loginPassword(args[2], std.mem.trim(u8, line, " \r\n"));
+        try w.print("로그인했어요\n", .{});
+        return w.flush();
+    }
+    if (std.mem.eql(u8, cmd, "logout")) {
+        f.logout();
+        try f.start();
+        while (!logoutSent(f)) try io.sleep(.fromMilliseconds(100), .awake);
+        try w.print("로그아웃했어요\n", .{});
+        return w.flush();
+    }
+    if (std.mem.eql(u8, cmd, "remote-install")) {
+        if (args.len < 3) return error.MissingDevice;
+        try f.requestRemoteInstall(args[2], if (args.len > 3) args[3] else null);
+        try f.start();
+        while (!f.outboxEmpty()) try io.sleep(.fromMilliseconds(100), .awake);
+        try io.sleep(.fromMilliseconds(300), .awake);
+        return printState(gpa, e, w);
+    }
+    if (std.mem.eql(u8, cmd, "agent")) {
+        const seconds: i64 = if (args.len > 2) try std.fmt.parseInt(i64, args[2], 10) else std.math.maxInt(i32);
+        try e.start();
+        try f.start();
+        var last: u64 = 0;
+        var waited: i64 = 0;
+        while (waited < seconds * 1000) : (waited += 250) {
+            const json = try e.stateJson(gpa);
+            defer gpa.free(json);
+            const hash = std.hash.Wyhash.hash(0, json);
+            if (hash != last) {
+                last = hash;
+                try w.print("{s}\n", .{json});
+                try w.flush();
+            }
+            try io.sleep(.fromMilliseconds(250), .awake);
+        }
+        return;
+    }
 
     e.refresh();
     if (std.mem.eql(u8, cmd, "install") or std.mem.eql(u8, cmd, "install-all")) {
@@ -31,13 +102,20 @@ pub fn main(init: std.process.Init) !void {
         try e.start();
         while (busy(e)) try io.sleep(.fromMilliseconds(200), .awake);
     }
+    return printState(gpa, e, w);
+}
 
+fn printState(gpa: std.mem.Allocator, e: *engine.Engine, w: *Io.Writer) !void {
     const json = try e.stateJson(gpa);
     defer gpa.free(json);
-    var buf: [4096]u8 = undefined;
-    var out = Io.File.stdout().writer(io, &buf);
-    try out.interface.print("{s}\n", .{json});
-    try out.interface.flush();
+    try w.print("{s}\n", .{json});
+    try w.flush();
+}
+
+fn logoutSent(f: *fleet.Fleet) bool {
+    f.mutex.lockUncancelable(f.io);
+    defer f.mutex.unlock(f.io);
+    return f.logout_token.len == 0;
 }
 
 fn busy(e: *engine.Engine) bool {

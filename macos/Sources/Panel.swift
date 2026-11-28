@@ -13,11 +13,17 @@ struct PanelView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 12)
 
-            if !state.updates.isEmpty {
-                UpdateAllButton(count: state.updates.count, busy: state.apps.contains { $0.busy }, action: launcher.installAll)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+            if !state.updates.isEmpty || state.remoteUpdates > 0 {
+                let everywhere = state.remoteUpdates > 0
+                UpdateAllButton(
+                    title: everywhere ? "모든 기기 업데이트" : "모두 업데이트",
+                    count: state.updates.count + state.remoteUpdates,
+                    busy: !everywhere && state.apps.contains { $0.busy },
+                    action: everywhere ? launcher.installEverywhere : launcher.installAll
+                )
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             if !state.error.isEmpty {
@@ -36,7 +42,11 @@ struct PanelView: View {
             }
             .padding(.horizontal, 10)
 
-            Footer(state: state, refresh: launcher.refresh, quit: onQuit)
+            DevicesSection(launcher: launcher, fleet: state.fleet)
+                .padding(.horizontal, 10)
+                .padding(.top, 14)
+
+            Footer(state: state, refresh: launcher.refresh, logout: launcher.logout, quit: onQuit)
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 12)
@@ -74,6 +84,9 @@ private struct Header: View {
     private var summary: String {
         if state.checking && state.apps.allSatisfy({ $0.status == .checking }) { return "앱을 확인하는 중" }
         let n = state.updates.count
+        let remote = state.remoteUpdates
+        if n > 0 && remote > 0 { return "업데이트 \(n)개 · 다른 기기 \(remote)개" }
+        if remote > 0 { return "다른 기기에 업데이트 \(remote)개가 있어요" }
         if n > 0 { return "업데이트 \(n)개가 있어요" }
         if state.apps.contains(where: { $0.status == .unknown }) { return "최신 판을 확인하지 못했어요" }
         let installed = state.apps.filter { $0.installed != nil }.count
@@ -82,6 +95,7 @@ private struct Header: View {
 }
 
 private struct UpdateAllButton: View {
+    let title: String
     let count: Int
     let busy: Bool
     let action: () -> Void
@@ -92,7 +106,7 @@ private struct UpdateAllButton: View {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 13, weight: .semibold))
-                Text(busy ? "업데이트하는 중" : "모두 업데이트")
+                Text(busy ? "업데이트하는 중" : title)
                     .font(.system(size: 13, weight: .semibold))
                 if !busy {
                     Text("\(count)")
@@ -244,9 +258,231 @@ private struct RowAction: View {
     }
 }
 
+// ── 내 기기 ────────────────────────────────────────────────────────────────────
+
+private struct DevicesSection: View {
+    let launcher: Launcher
+    let fleet: FleetState?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("내 기기")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.subtext)
+                Spacer(minLength: 8)
+                if fleet?.signedIn != true {
+                    Text("KASA 계정")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.subtext.opacity(0.8))
+                } else if let fleet {
+                    Text(fleet.name)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.subtext.opacity(0.8))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .padding(.horizontal, 6)
+
+            switch fleet?.state {
+            case "signed_in":
+                let others = fleet?.others ?? []
+                if others.isEmpty {
+                    QuietCard(text: "다른 기기에서도 카사런처로 로그인하면 여기에 떠요")
+                }
+                ForEach(others) { device in
+                    DeviceRow(device: device, install: { launcher.install(on: device) })
+                }
+            case "signing_in":
+                SigningInCard(cancel: launcher.cancelLogin)
+            default:
+                SignInCard(login: launcher.login)
+            }
+
+            if let message = fleet?.message, !message.isEmpty, fleet?.state != "signing_in" {
+                Notice(text: message)
+            }
+        }
+    }
+}
+
+private struct SignInCard: View {
+    let login: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("로그인하면 다른 기기의 앱도 여기서 업데이트해요")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.subtext)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Pill(title: "Google로 로그인", filled: false, wide: true) { login("google") }
+                Pill(title: "GitHub로 로그인", filled: false, wide: true) { login("github") }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).fill(Theme.card))
+    }
+}
+
+private struct SigningInCard: View {
+    let cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text("브라우저에서 로그인을 마쳐 주세요")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.text)
+            Spacer(minLength: 8)
+            Pill(title: "취소", filled: false, action: cancel)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).fill(Theme.card))
+    }
+}
+
+private struct QuietCard: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11.5))
+            .foregroundStyle(Theme.subtext)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).fill(Theme.card))
+    }
+}
+
+private struct DeviceRow: View {
+    let device: Device
+    let install: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            DeviceGlyph(os: device.os, online: device.online)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(device.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                detail
+            }
+            Spacer(minLength: 8)
+            action
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .fill(hover ? Theme.cardHover : Theme.card)
+        )
+        .onHover { hover = $0 }
+        .opacity(device.online ? 1 : 0.7)
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let app = device.working {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("\(app.name) \(phaseText(app))")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(Theme.accent)
+                    .contentTransition(.numericText())
+                ProgressLine(value: app.phase == "downloading" && app.progress > 0 ? app.progress : nil)
+            }
+        } else if let app = device.apps.first(where: { $0.phase == "waiting_quit" }) {
+            Label("\(app.name)을(를) 끄면 바꿔 넣어요", systemImage: "clock")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.subtext)
+                .lineLimit(1)
+        } else if let app = device.apps.first(where: { $0.status == "failed" && !$0.message.isEmpty }) {
+            Text("\(app.name): \(app.message)")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.warn)
+                .lineLimit(2)
+        } else {
+            Text(summary)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.subtext)
+                .lineLimit(1)
+        }
+    }
+
+    private var summary: String {
+        let updates = device.updates
+        if !updates.isEmpty {
+            let names = updates.map(\.name).joined(separator: ", ")
+            return device.online ? "업데이트 \(updates.count)개 · \(names)" : "연결되면 업데이트해요 · \(names)"
+        }
+        if !device.online { return "연결 안 됨" }
+        return device.apps.contains { $0.installed != nil } ? "모두 최신이에요" : "깔린 카사 앱이 없어요"
+    }
+
+    private func phaseText(_ app: RemoteApp) -> String {
+        switch app.phase {
+        case "queued": return "차례를 기다리는 중"
+        case "downloading": return app.progress > 0 ? "받는 중 \(Int(app.progress * 100))%" : "받는 중"
+        case "verifying": return "확인하는 중"
+        case "installing": return "바꿔 넣는 중"
+        default: return ""
+        }
+    }
+
+    @ViewBuilder private var action: some View {
+        if !device.online {
+            Text("연결 안 됨")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.subtext)
+                .frame(width: 64, alignment: .trailing)
+        } else if device.working != nil {
+            ProgressView().controlSize(.small).frame(width: 64)
+        } else if !device.updates.isEmpty {
+            Pill(title: "업데이트", filled: true, action: install)
+        } else if device.apps.contains(where: { $0.installed != nil }) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(Theme.good)
+                .frame(width: 64, alignment: .trailing)
+                .help("모두 최신이에요")
+        } else {
+            Color.clear.frame(width: 64, height: 1)
+        }
+    }
+}
+
+private struct DeviceGlyph: View {
+    let os: String
+    let online: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Theme.accent.opacity(0.10))
+                .frame(width: 34, height: 34)
+                .overlay(
+                    Image(systemName: os == "windows" ? "pc" : "laptopcomputer")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Theme.accent)
+                )
+            Circle()
+                .fill(online ? Theme.good : Theme.subtext.opacity(0.5))
+                .frame(width: 8, height: 8)
+                .overlay(Circle().strokeBorder(Theme.card, lineWidth: 1.5))
+                .offset(x: 2, y: 2)
+        }
+        .frame(width: 40, height: 40)
+    }
+}
+
 private struct Pill: View {
     let title: String
     let filled: Bool
+    var wide = false
     let action: () -> Void
     @State private var hover = false
 
@@ -256,7 +492,7 @@ private struct Pill: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(filled ? .white : Theme.accent)
                 .padding(.horizontal, 12)
-                .frame(minWidth: 64, minHeight: 26)
+                .frame(minWidth: 64, maxWidth: wide ? .infinity : nil, minHeight: 26)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                         .fill(filled ? Theme.accent.opacity(hover ? 0.86 : 1) : Theme.accent.opacity(hover ? 0.16 : 0.10))
@@ -325,6 +561,7 @@ private struct Notice: View {
 private struct Footer: View {
     let state: LauncherState
     let refresh: () -> Void
+    let logout: () -> Void
     let quit: () -> Void
     @State private var atLogin = SMAppService.mainApp.status == .enabled
 
@@ -337,6 +574,10 @@ private struct Footer: View {
             Menu {
                 Button("다시 확인", action: refresh)
                 Toggle("로그인할 때 열기", isOn: Binding(get: { atLogin }, set: setLogin))
+                if let fleet = state.fleet, fleet.signedIn {
+                    Divider()
+                    Button("KASA 계정에서 로그아웃 (\(fleet.name))", action: logout)
+                }
                 Divider()
                 Button("카사런처 끝내기", action: quit)
             } label: {

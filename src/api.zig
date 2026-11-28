@@ -3,21 +3,31 @@
 const std = @import("std");
 const Io = std.Io;
 const engine = @import("engine.zig");
+const fleet = @import("fleet.zig");
+const platform = @import("platform.zig");
 
 const gpa = std.heap.c_allocator;
 
 const Handle = struct {
     threaded: Io.Threaded,
     eng: *engine.Engine,
+    fleet: *fleet.Fleet,
 };
 
-/// `options_json`: `{"apps_dir": "...", "cache_dir": "...", "home": "..."}` — apps_dir 은 비워 두면 기본 폴더.
+/// `options_json`: `{"apps_dir", "cache_dir", "config_dir", "home", "gateway"}` — apps_dir 은 비워 두면 기본 폴더,
+/// gateway 는 비워 두면 KASA 관문.
 export fn kl_create(options_json: ?[*:0]const u8) ?*Handle {
     return create(options_json) catch null;
 }
 
 fn create(options_json: ?[*:0]const u8) !*Handle {
-    const Raw = struct { apps_dir: ?[]const u8 = null, cache_dir: []const u8, home: []const u8 };
+    const Raw = struct {
+        apps_dir: ?[]const u8 = null,
+        cache_dir: []const u8,
+        config_dir: []const u8,
+        home: []const u8,
+        gateway: ?[]const u8 = null,
+    };
     const text = std.mem.span(options_json orelse return error.MissingOptions);
     const parsed = try std.json.parseFromSlice(Raw, gpa, text, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
@@ -32,12 +42,22 @@ fn create(options_json: ?[*:0]const u8) !*Handle {
         .home = parsed.value.home,
     });
     errdefer h.eng.destroy();
+    var names: std.heap.ArenaAllocator = .init(gpa);
+    defer names.deinit();
+    h.fleet = try fleet.Fleet.create(gpa, h.threaded.io(), h.eng, .{
+        .gateway = parsed.value.gateway orelse fleet.default_gateway,
+        .config_dir = parsed.value.config_dir,
+        .device_name = platform.deviceName(names.allocator(), h.threaded.io()),
+    });
+    errdefer h.fleet.destroy();
     try h.eng.start();
+    try h.fleet.start();
     return h;
 }
 
 export fn kl_destroy(h: ?*Handle) void {
     const handle = h orelse return;
+    handle.fleet.destroy();
     handle.eng.destroy();
     handle.threaded.deinit();
     gpa.destroy(handle);
@@ -56,6 +76,32 @@ export fn kl_install(h: *Handle, app_id: [*:0]const u8) c_int {
 /// 줄에 세운 앱 수.
 export fn kl_install_all(h: *Handle) c_int {
     return @intCast(h.eng.requestInstallAll());
+}
+
+/// `provider`: "google" 또는 "github". 시스템 브라우저가 열린다.
+export fn kl_login(h: *Handle, provider: [*:0]const u8) c_int {
+    const p = std.meta.stringToEnum(fleet.Provider, std.mem.span(provider)) orelse return -1;
+    h.fleet.requestLogin(p);
+    return 0;
+}
+
+export fn kl_cancel_login(h: *Handle) void {
+    h.fleet.cancelLogin();
+}
+
+export fn kl_logout(h: *Handle) void {
+    h.fleet.logout();
+}
+
+/// 그 기기에 업데이트를 맡긴다. `app_id` 가 NULL 이면 그 기기의 업데이트 전부. 0 이면 보낼 줄에 섰다.
+export fn kl_remote_install(h: *Handle, device_id: [*:0]const u8, app_id: ?[*:0]const u8) c_int {
+    h.fleet.requestRemoteInstall(std.mem.span(device_id), if (app_id) |a| std.mem.span(a) else null) catch return -1;
+    return 0;
+}
+
+/// 이 기기와 연결된 내 기기 전부를 업데이트한다. 맡긴 기기 수.
+export fn kl_install_everywhere(h: *Handle) c_int {
+    return @intCast(h.fleet.requestEverywhere());
 }
 
 /// 돌려준 문자열은 `kl_free` 로 놓는다.

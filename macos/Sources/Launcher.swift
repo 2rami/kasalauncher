@@ -24,17 +24,63 @@ struct AppItem: Decodable, Identifiable, Equatable {
     var busy: Bool { phase != .idle && phase != .waiting_quit }
 }
 
+/// 다른 기기의 앱 하나 — 그 기기 런처가 관문에 올린 그대로다.
+struct RemoteApp: Decodable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let installed: String?
+    let latest: String?
+    let status: String
+    let phase: String
+    let progress: Double
+    let message: String
+
+    var waitsForUpdate: Bool { status == "update_available" && phase == "idle" }
+    var busy: Bool { phase != "idle" && phase != "waiting_quit" }
+}
+
+struct Device: Decodable, Identifiable, Equatable {
+    let device_id: String
+    let name: String
+    let os: String
+    let online: Bool
+    let current: Bool
+    let apps: [RemoteApp]
+
+    var id: String { device_id }
+    var updates: [RemoteApp] { apps.filter(\.waitsForUpdate) }
+    var working: RemoteApp? { apps.first(where: \.busy) }
+}
+
+struct FleetState: Decodable, Equatable {
+    let state: String
+    let name: String
+    let message: String
+    let device_name: String
+    let devices: [Device]
+
+    var signedIn: Bool { state == "signed_in" }
+    var others: [Device] { devices.filter { !$0.current } }
+}
+
 struct LauncherState: Decodable, Equatable {
     let os: String
     let checking: Bool
     let checked_at_ms: Int64
     let error: String
     let apps: [AppItem]
+    let fleet: FleetState?
 
-    static let empty = LauncherState(os: "macos", checking: true, checked_at_ms: 0, error: "", apps: [])
+    static let empty = LauncherState(os: "macos", checking: true, checked_at_ms: 0, error: "", apps: [], fleet: nil)
 
     var updates: [AppItem] { apps.filter { $0.status == .update_available } }
     var busy: Bool { checking || apps.contains { $0.busy } }
+    /// 연결된 다른 기기에서 기다리는 업데이트 수.
+    var remoteUpdates: Int {
+        guard let fleet, fleet.signedIn else { return 0 }
+        return fleet.others.filter(\.online).reduce(0) { $0 + $1.updates.count }
+    }
+    var remoteBusy: Bool { fleet?.others.contains { $0.working != nil } ?? false }
 }
 
 /// Zig 엔진을 쥐고 상태를 읽어 온다. 바쁠 때는 짧게, 쉴 때는 길게 다시 읽는다.
@@ -53,8 +99,10 @@ final class Launcher {
         var options: [String: String] = [
             "home": home,
             "cache_dir": env["KASALAUNCHER_CACHE_DIR"] ?? "\(home)/Library/Caches/KasaLauncher",
+            "config_dir": env["KASALAUNCHER_CONFIG_DIR"] ?? "\(home)/Library/Application Support/KasaLauncher",
         ]
         if let dir = env["KASALAUNCHER_APPS_DIR"], !dir.isEmpty { options["apps_dir"] = dir }
+        if let gateway = env["KASALAUNCHER_GATEWAY"], !gateway.isEmpty { options["gateway"] = gateway }
         let json = (try? JSONSerialization.data(withJSONObject: options)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         engine = kl_create(json)
         poll()
@@ -87,6 +135,35 @@ final class Launcher {
         schedule(fast: true)
     }
 
+    func login(_ provider: String) {
+        guard let engine else { return }
+        _ = kl_login(engine, provider)
+        schedule(fast: true)
+    }
+
+    func cancelLogin() {
+        guard let engine else { return }
+        kl_cancel_login(engine)
+    }
+
+    func logout() {
+        guard let engine else { return }
+        kl_logout(engine)
+        schedule(fast: true)
+    }
+
+    func install(on device: Device) {
+        guard let engine else { return }
+        _ = kl_remote_install(engine, device.device_id, nil)
+        schedule(fast: true)
+    }
+
+    func installEverywhere() {
+        guard let engine else { return }
+        _ = kl_install_everywhere(engine)
+        schedule(fast: true)
+    }
+
     func open(_ item: AppItem) {
         guard let path = item.path else { return }
         NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: .init())
@@ -104,7 +181,8 @@ final class Launcher {
             refresh()
             return
         }
-        schedule(fast: state.busy || state.apps.contains { $0.phase == .waiting_quit })
+        let signingIn = state.fleet?.state == "signing_in"
+        schedule(fast: state.busy || signingIn || state.remoteBusy || state.apps.contains { $0.phase == .waiting_quit })
     }
 
     private func schedule(fast: Bool) {

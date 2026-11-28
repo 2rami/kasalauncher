@@ -10,6 +10,8 @@
 | `src/engine.zig` | 앱마다 설치된 판·최신 판·진행 상태. 뒤 일꾼 하나가 확인과 설치를 차례로 한다 |
 | `src/github.zig` | 최신 판은 각 앱의 GitHub 릴리스에서 읽는다. 응답과 ETag 를 캐시하고, 한도(무인증 시간당 60회)에 걸리면 캐시를 쓴다 |
 | `src/download.zig` | 받으면서 sha256 을 세고 GitHub 가 알려 준 값과 같을 때만 쓴다 |
+| `src/fleet.zig` | 내 기기 — KASA 계정 로그인, 이 기기 판 올리기, 다른 기기에 업데이트 맡기기 |
+| `src/relay.zig` | KASA 관문에 묻는 HTTP. 요청마다 마감을 둔다 |
 | `src/macos.zig` | dmg 를 붙여 `.app` 을 꺼내고 서명 팀을 확인한 뒤 바꿔 넣는다. 옛 판은 `.이름.app.previous` 로 남는다 |
 | `src/windows.zig` | 설치 목록(Uninstall 키)에서 판을 읽고, MSI 를 관리자 승인으로 설치한다 |
 | `src/api.zig`, `include/kasalauncher.h` | 맥 화면이 쓰는 C 창구(정적 라이브러리) |
@@ -18,6 +20,18 @@
 | `catalog/catalog.json` | 런처가 아는 앱과 OS 별 설치 파일 규칙 |
 
 실행 중인 앱은 바꿔 넣지 않는다. 받아 둔 뒤 그 앱이 꺼지면 설치한다.
+
+## 내 기기
+
+KASA 계정(Google·GitHub)으로 로그인하면 같은 계정의 런처들이 서로의 앱 판을 보고, 「모든 기기 업데이트」로 다른 기기에도 업데이트를 맡긴다.
+
+- 로그인은 시스템 브라우저에서 한다. 관문의 PKCE 되돌아오기 로그인이라, 이 기기 127.0.0.1 의 임의 포트가 받은 일회용 코드는 이 프로세스만 아는 verifier 가 있어야 토큰이 된다.
+- 받는 토큰은 런처 전용(`kind: launcher`)이다. 판 올리기·업데이트 맡기기·로그아웃만 되고, 카사텀 칸이나 설정 동기화에는 닿지 않는다.
+- 맡길 수 있는 일은 「카탈로그의 그 앱을 최신 판으로」뿐이다. 받는 기기는 늘 하던 대로 sha256·서명을 확인하고 설치한다.
+- 받는 쪽은 관문에 25초씩 걸어 두고 기다려서, 누르면 1초 안에 시작한다. 진행 막대도 다른 기기 화면에서 따라 움직인다.
+- Windows 기기에 맡기면 그 기기 화면에 관리자 승인 창이 뜬다. 카사 앱 MSI 가 컴퓨터 전체 설치라서다.
+
+관문 쪽 규약은 카사텀 레포 `crates/kasa-gateway/src/gateway_launcher.rs` 에 있다.
 
 ## 빌드
 
@@ -32,3 +46,5 @@ zig build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe          # zig-out/bin/
 ```
 
 `KASALAUNCHER_APPS_DIR` 를 주면 그 폴더만 보고 거기에 설치한다. 시험할 때 실제 앱을 건드리지 않는다.
+`KASALAUNCHER_CONFIG_DIR`·`KASALAUNCHER_GATEWAY` 로 로그인 자리와 관문을 바꾼다. 시험 관문은 카사텀 레포의 `kasa-relay --port <n>` 이고,
+`kasalauncher-cli login <계정>`(비밀번호는 표준 입력)·`agent [초]`·`remote-install <기기 id> [앱 id]` 로 화면 없이 기기 묶음을 돌린다.

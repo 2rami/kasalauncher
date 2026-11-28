@@ -4,6 +4,8 @@ const std = @import("std");
 const Io = std.Io;
 const w = @import("w32.zig");
 const engine = @import("engine.zig");
+const fleet = @import("fleet.zig");
+const platform = @import("platform.zig");
 
 const L = std.unicode.utf8ToUtf16LeStringLiteral;
 const class_name = L("KasaLauncherPanel");
@@ -30,12 +32,92 @@ const AppView = struct {
     }
 };
 
+/// 다른 기기의 앱 하나 — 그 기기 런처가 관문에 올린 그대로다.
+const RemoteApp = struct {
+    id: []const u8,
+    name: []const u8,
+    installed: ?[]const u8 = null,
+    latest: ?[]const u8 = null,
+    status: []const u8 = "",
+    phase: []const u8 = "idle",
+    progress: f64 = 0,
+    message: []const u8 = "",
+
+    fn waitsForUpdate(a: RemoteApp) bool {
+        return std.mem.eql(u8, a.status, "update_available") and std.mem.eql(u8, a.phase, "idle");
+    }
+    fn busy(a: RemoteApp) bool {
+        return !std.mem.eql(u8, a.phase, "idle") and !std.mem.eql(u8, a.phase, "waiting_quit");
+    }
+};
+
+const DeviceView = struct {
+    device_id: []const u8,
+    name: []const u8,
+    os: []const u8 = "",
+    online: bool = false,
+    current: bool = false,
+    apps: []RemoteApp = &.{},
+
+    fn updates(d: DeviceView) usize {
+        var n: usize = 0;
+        for (d.apps) |a| if (a.waitsForUpdate()) {
+            n += 1;
+        };
+        return n;
+    }
+    fn working(d: DeviceView) ?RemoteApp {
+        for (d.apps) |a| if (a.busy()) return a;
+        return null;
+    }
+};
+
+const FleetView = struct {
+    state: []const u8 = "signed_out",
+    name: []const u8 = "",
+    message: []const u8 = "",
+    device_name: []const u8 = "",
+    devices: []DeviceView = &.{},
+
+    fn signedIn(f: FleetView) bool {
+        return std.mem.eql(u8, f.state, "signed_in");
+    }
+    fn signingIn(f: FleetView) bool {
+        return std.mem.eql(u8, f.state, "signing_in");
+    }
+    fn others(f: FleetView) usize {
+        var n: usize = 0;
+        for (f.devices) |d| if (!d.current) {
+            n += 1;
+        };
+        return n;
+    }
+};
+
 const StateView = struct {
     os: []const u8,
     checking: bool,
     checked_at_ms: i64,
     @"error": []const u8,
     apps: []AppView,
+    fleet: ?FleetView = null,
+
+    /// 연결된 다른 기기에서 기다리는 업데이트 수.
+    fn remoteUpdates(s: StateView) usize {
+        const f = s.fleet orelse return 0;
+        if (!f.signedIn()) return 0;
+        var n: usize = 0;
+        for (f.devices) |d| if (!d.current and d.online) {
+            n += d.updates();
+        };
+        return n;
+    }
+    fn remoteBusy(s: StateView) bool {
+        const f = s.fleet orelse return false;
+        if (f.signingIn()) return true;
+        for (f.devices) |d| if (!d.current and d.working() != null) return true;
+        return false;
+    }
 
     fn updates(s: StateView) usize {
         var n: usize = 0;
@@ -108,13 +190,14 @@ const Palette = struct {
     };
 };
 
-const Action = union(enum) { refresh, update_all, install: usize, row: usize, menu };
+const Action = union(enum) { refresh, update_all, everywhere, install: usize, row: usize, menu, device_install: usize, login_google, login_github, cancel_login };
 const Hit = struct { rect: w.RectF, action: Action };
 
 const Ui = struct {
     gpa: std.mem.Allocator,
     io: Io,
     eng: *engine.Engine,
+    fleet: *fleet.Fleet,
     hwnd: w.HWND = undefined,
     raw: []u8 = &.{},
     parsed: ?std.json.Parsed(StateView) = null,
@@ -166,11 +249,19 @@ pub fn main(init: std.process.Init) !void {
     const home = init.environ_map.get("USERPROFILE") orelse return error.NoHome;
     const local = init.environ_map.get("LOCALAPPDATA") orelse home;
     const cache = init.environ_map.get("KASALAUNCHER_CACHE_DIR") orelse try std.fmt.allocPrint(init.arena.allocator(), "{s}\\KasaLauncher", .{local});
+    const config = init.environ_map.get("KASALAUNCHER_CONFIG_DIR") orelse try std.fmt.allocPrint(init.arena.allocator(), "{s}\\KasaLauncher", .{local});
     const eng = try engine.Engine.create(gpa, io, .{ .cache_dir = cache, .home = home });
     defer eng.destroy();
+    const fl = try fleet.Fleet.create(gpa, io, eng, .{
+        .gateway = init.environ_map.get("KASALAUNCHER_GATEWAY") orelse fleet.default_gateway,
+        .config_dir = config,
+        .device_name = platform.deviceName(init.arena.allocator(), io),
+    });
+    defer fl.destroy();
     try eng.start();
+    try fl.start();
 
-    ui = .{ .gpa = gpa, .io = io, .eng = eng };
+    ui = .{ .gpa = gpa, .io = io, .eng = eng, .fleet = fl };
     readTheme();
     const inst = w.GetModuleHandleW(null);
     _ = w.RegisterClassExW(&.{
@@ -209,7 +300,7 @@ fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi)
             return 0;
         },
         w.WM_MOUSEMOVE => {
-            ui.mouse = .{ .x = @as(i16, @truncate(lp)), .y = @as(i16, @truncate(lp >> 16)) };
+            ui.mouse = pointOf(lp);
             if (!ui.tracking) {
                 var t: w.TRACKMOUSEEVENT = .{ .dwFlags = w.TME_LEAVE, .hwndTrack = hwnd };
                 _ = w.TrackMouseEvent(&t);
@@ -237,12 +328,13 @@ fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi)
                 return 1;
             };
         },
+        // 누른 자리는 메시지에 실린 좌표로 본다 — 이동 없이 바로 누르는 펜·터치는 직전 이동 기록이 없다.
         w.WM_LBUTTONUP => {
-            if (hitAt(ui.mouse)) |a| act(a);
+            if (hitAt(pointOf(lp))) |a| act(a);
             return 0;
         },
         w.WM_LBUTTONDBLCLK => {
-            if (hitAt(ui.mouse)) |a| if (a == .row) openApp(a.row);
+            if (hitAt(pointOf(lp))) |a| if (a == .row) openApp(a.row);
             return 0;
         },
         w.WM_ACTIVATE => {
@@ -295,6 +387,10 @@ fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi)
     return w.DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+fn pointOf(lp: w.LPARAM) w.POINT {
+    return .{ .x = @as(i16, @truncate(lp)), .y = @as(i16, @truncate(lp >> 16)) };
+}
+
 // --- 상태 ---
 
 fn poll() void {
@@ -317,14 +413,22 @@ fn poll() void {
     if (!st.busy() and st.checked_at_ms > 0 and ui.nowMs() - st.checked_at_ms > 30 * 60 * 1000) ui.eng.requestRefresh();
     const visible = w.IsWindowVisible(ui.hwnd) != 0;
     // 돌고 있는 표시(새로 고침·받기)는 판이 보일 때만 부드럽게 다시 그린다.
-    if (visible and st.busy()) _ = w.InvalidateRect(ui.hwnd, null, 0);
-    _ = w.SetTimer(ui.hwnd, timer_poll, if (visible and st.busy()) 50 else if (st.busy() or st.waiting()) 250 else 2000, null);
+    const moving = st.busy() or st.remoteBusy();
+    if (visible and moving) _ = w.InvalidateRect(ui.hwnd, null, 0);
+    _ = w.SetTimer(ui.hwnd, timer_poll, if (visible and moving) 50 else if (moving or st.waiting()) 250 else 2000, null);
 }
 
 fn act(a: Action) void {
     switch (a) {
         .refresh => ui.eng.requestRefresh(),
         .update_all => _ = ui.eng.requestInstallAll(),
+        .everywhere => _ = ui.fleet.requestEverywhere(),
+        .device_install => |i| if (ui.state()) |st| if (st.fleet) |f| {
+            if (i < f.devices.len) ui.fleet.requestRemoteInstall(f.devices[i].device_id, null) catch {};
+        },
+        .login_google => ui.fleet.requestLogin(.google),
+        .login_github => ui.fleet.requestLogin(.github),
+        .cancel_login => ui.fleet.cancelLogin(),
         .install => |i| if (ui.state()) |st| {
             if (i < st.apps.len) ui.eng.requestInstall(st.apps[i].id) catch {};
         },
@@ -351,12 +455,28 @@ fn openApp(i: usize) void {
 fn layoutHeight(st: ?StateView) f32 {
     var y: f32 = 14 + 28 + 12;
     if (st) |v| {
-        if (v.updates() > 0) y += 32 + 10;
+        if (v.updates() > 0 or v.remoteUpdates() > 0) y += 32 + 10;
         if (v.@"error".len > 0) y += 30 + 8;
         const rows: f32 = @floatFromInt(if (v.apps.len == 0) 3 else v.apps.len);
         y += rows * 58 + (rows - 1) * 6;
+        y += devicesHeight(v.fleet);
     } else y += 3 * 58 + 2 * 6;
     return y + 10 + 22 + 12;
+}
+
+const signin_card_h = 12 + 17 + 9 + 26 + 12;
+
+fn devicesHeight(fv: ?FleetView) f32 {
+    const f = fv orelse return 0;
+    var h: f32 = 14 + 18 + 6;
+    if (f.signedIn()) {
+        const n: f32 = @floatFromInt(f.others());
+        h += if (n == 0) 40 else n * 58 + (n - 1) * 6;
+    } else if (f.signingIn()) {
+        h += 46;
+    } else h += signin_card_h;
+    if (f.message.len > 0 and !f.signingIn()) h += 6 + 30;
+    return h;
 }
 
 fn place() void {
@@ -466,11 +586,21 @@ fn runMenuChoice(choice: usize) void {
         2 => setStartAtLogin(!startsAtLogin()),
         3 => _ = w.PostMessageW(ui.hwnd, w.WM_DESTROY, 0, 0),
         4 => show(),
+        5 => ui.fleet.logout(),
         else => {},
     }
 }
 
 fn panelMenu() void {
+    const signed_in = if (ui.state()) |st| if (st.fleet) |f| f.signedIn() else false else false;
+    if (signed_in) return runMenuChoice(popupMenu(&.{
+        .{ .id = 1, .text = L("다시 확인") },
+        .{ .id = 2, .text = L("로그인할 때 열기"), .checked = startsAtLogin() },
+        .{ .id = 0, .text = null },
+        .{ .id = 5, .text = L("KASA 계정에서 로그아웃") },
+        .{ .id = 0, .text = null },
+        .{ .id = 3, .text = L("카사런처 끝내기") },
+    }));
     runMenuChoice(popupMenu(&.{
         .{ .id = 1, .text = L("다시 확인") },
         .{ .id = 2, .text = L("로그인할 때 열기"), .checked = startsAtLogin() },
@@ -559,6 +689,8 @@ const Fonts = struct {
     name: *w.GpFont,
     body: *w.GpFont,
     small: *w.GpFont,
+    small_bold: *w.GpFont,
+    tiny: *w.GpFont,
     pill: *w.GpFont,
     big: *w.GpFont,
 
@@ -571,6 +703,8 @@ const Fonts = struct {
             .name = font(family.?, 13, 1),
             .body = font(family.?, 12, 0),
             .small = font(family.?, 11.5, 0),
+            .small_bold = font(family.?, 11.5, 1),
+            .tiny = font(family.?, 11, 0),
             .pill = font(family.?, 12, 1),
             .big = font(family.?, 17, 1),
         };
@@ -581,7 +715,7 @@ const Fonts = struct {
         return f.?;
     }
     fn deinit(f: Fonts) void {
-        inline for (.{ f.title, f.name, f.body, f.small, f.pill, f.big }) |x| _ = w.GdipDeleteFont(x);
+        inline for (.{ f.title, f.name, f.body, f.small, f.small_bold, f.tiny, f.pill, f.big }) |x| _ = w.GdipDeleteFont(x);
         _ = w.GdipDeleteFontFamily(f.family);
     }
 };
@@ -643,15 +777,21 @@ fn drawPanel(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, width_px: f32) void {
 
     if (st) |v| {
         const n = v.updates();
-        if (n > 0) {
+        const remote = v.remoteUpdates();
+        if (n > 0 or remote > 0) {
             const r: w.RectF = .{ .x = ui.s(12), .y = y, .w = W - ui.s(24), .h = ui.s(32) };
-            const busy = v.anyBusyApp();
+            const everywhere = remote > 0;
+            const action: Action = if (everywhere) .everywhere else .update_all;
+            const busy = !everywhere and v.anyBusyApp();
             fillRound(g, .{ .x = r.x, .y = r.y + ui.s(2), .w = r.w, .h = r.h }, ui.s(8), 0x22000000 | (p.accent & 0xFFFFFF));
-            fillRound(g, r, ui.s(8), if (isHover(.update_all) and !busy) p.accent_hover else p.accent);
+            fillRound(g, r, ui.s(8), if (isHover(action) and !busy) p.accent_hover else p.accent);
             var label_buf: [64]u8 = undefined;
-            const label = if (busy) "업데이트하는 중" else std.fmt.bufPrint(&label_buf, "모두 업데이트  ·  {d}", .{n}) catch "모두 업데이트";
+            const label = if (busy)
+                "업데이트하는 중"
+            else
+                std.fmt.bufPrint(&label_buf, "{s}  ·  {d}", .{ if (everywhere) "모든 기기 업데이트" else "모두 업데이트", n + remote }) catch "모두 업데이트";
             text(g, label, f.pill, 0xFFFFFFFF, r, .center);
-            if (!busy) addHit(r, .update_all);
+            if (!busy) addHit(r, action);
             y += ui.s(32 + 10);
         }
         if (v.@"error".len > 0) {
@@ -673,6 +813,7 @@ fn drawPanel(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, width_px: f32) void {
             y += ui.s(58 + 6);
         }
         y -= ui.s(6);
+        if (v.fleet) |fv| y = drawDevices(g, f, fv, y, W);
     } else {
         for (0..3) |_| {
             placeholderRow(g, .{ .x = ui.s(10), .y = y, .w = W - ui.s(20), .h = ui.s(58) });
@@ -762,6 +903,184 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
     }
 }
 
+// --- 내 기기 ---
+
+fn drawDevices(g: *w.GpGraphics, f: Fonts, fv: FleetView, top: f32, W: f32) f32 {
+    const p = ui.pal();
+    var y = top + ui.s(14);
+    text(g, "내 기기", f.small_bold, p.sub, .{ .x = ui.s(16), .y = y, .w = ui.s(120), .h = ui.s(18) }, .near_middle);
+    text(g, if (fv.signedIn()) fv.name else "KASA 계정", f.tiny, p.sub, .{ .x = ui.s(140), .y = y, .w = W - ui.s(156), .h = ui.s(18) }, .far_middle);
+    y += ui.s(18 + 6);
+    const x = ui.s(10);
+    const cw = W - ui.s(20);
+
+    if (fv.signedIn()) {
+        if (fv.others() == 0) {
+            const r: w.RectF = .{ .x = x, .y = y, .w = cw, .h = ui.s(40) };
+            fillRound(g, r, ui.s(10), p.card);
+            text(g, "다른 기기에서도 카사런처로 로그인하면 여기에 떠요", f.small, p.sub, .{ .x = r.x + ui.s(12), .y = r.y, .w = r.w - ui.s(24), .h = r.h }, .near_middle);
+            y += ui.s(40);
+        } else {
+            for (fv.devices, 0..) |d, i| {
+                if (d.current) continue;
+                drawDeviceRow(g, f, d, i, .{ .x = x, .y = y, .w = cw, .h = ui.s(58) });
+                y += ui.s(58 + 6);
+            }
+            y -= ui.s(6);
+        }
+    } else if (fv.signingIn()) {
+        const r: w.RectF = .{ .x = x, .y = y, .w = cw, .h = ui.s(46) };
+        fillRound(g, r, ui.s(10), p.card);
+        drawSpinner(g, .{ .x = r.x + ui.s(13), .y = r.y + ui.s(15), .w = ui.s(16), .h = ui.s(16) }, p.accent);
+        text(g, "브라우저에서 로그인을 마쳐 주세요", f.body, p.text, .{ .x = r.x + ui.s(38), .y = r.y, .w = r.w - ui.s(120), .h = r.h }, .near_middle);
+        textButton(g, f, .{ .x = r.x + r.w - ui.s(10 + 64), .y = r.y + ui.s(10), .w = ui.s(64), .h = ui.s(26) }, "취소", .cancel_login);
+        y += ui.s(46);
+    } else {
+        const r: w.RectF = .{ .x = x, .y = y, .w = cw, .h = ui.s(signin_card_h) };
+        fillRound(g, r, ui.s(10), p.card);
+        text(g, "로그인하면 다른 기기의 앱도 여기서 업데이트해요", f.small, p.sub, .{ .x = r.x + ui.s(12), .y = r.y + ui.s(12), .w = r.w - ui.s(24), .h = ui.s(17) }, .near);
+        const bw = (r.w - ui.s(24 + 6)) / 2;
+        const by = r.y + ui.s(12 + 17 + 9);
+        textButton(g, f, .{ .x = r.x + ui.s(12), .y = by, .w = bw, .h = ui.s(26) }, "Google로 로그인", .login_google);
+        textButton(g, f, .{ .x = r.x + ui.s(12) + bw + ui.s(6), .y = by, .w = bw, .h = ui.s(26) }, "GitHub로 로그인", .login_github);
+        y += r.h;
+    }
+
+    if (fv.message.len > 0 and !fv.signingIn()) {
+        y += ui.s(6);
+        const r: w.RectF = .{ .x = ui.s(12), .y = y, .w = W - ui.s(24), .h = ui.s(30) };
+        fillRound(g, r, ui.s(8), p.warn_soft);
+        fillEllipse(g, .{ .x = r.x + ui.s(11), .y = r.y + ui.s(12), .w = ui.s(6), .h = ui.s(6) }, p.warn);
+        text(g, fv.message, f.small, p.warn, .{ .x = r.x + ui.s(24), .y = r.y, .w = r.w - ui.s(30), .h = r.h }, .near_middle);
+        y += ui.s(30);
+    }
+    return y;
+}
+
+fn drawDeviceRow(g: *w.GpGraphics, f: Fonts, d: DeviceView, i: usize, r: w.RectF) void {
+    const p = ui.pal();
+    fillRound(g, r, ui.s(10), if (isHover(.{ .device_install = i })) p.card_hover else p.card);
+
+    const tile: w.RectF = .{ .x = r.x + ui.s(13), .y = r.y + ui.s(12), .w = ui.s(34), .h = ui.s(34) };
+    fillRound(g, tile, ui.s(9), p.accent_soft);
+    drawDeviceGlyph(g, tile, std.mem.eql(u8, d.os, "windows"), p.accent);
+    fillEllipse(g, .{ .x = tile.x + tile.w - ui.s(5), .y = tile.y + tile.h - ui.s(5), .w = ui.s(9), .h = ui.s(9) }, p.card);
+    fillEllipse(g, .{ .x = tile.x + tile.w - ui.s(4), .y = tile.y + tile.h - ui.s(4), .w = ui.s(7), .h = ui.s(7) }, if (d.online) p.good else (p.sub & 0xFFFFFF) | 0x80000000);
+
+    const tx = r.x + ui.s(62);
+    const tw = r.w - ui.s(62) - ui.s(84);
+    text(g, d.name, f.name, if (d.online) p.text else p.sub, .{ .x = tx, .y = r.y + ui.s(9), .w = tw, .h = ui.s(19) }, .near);
+    const detail: w.RectF = .{ .x = tx, .y = r.y + ui.s(29), .w = tw, .h = ui.s(17) };
+    var buf: [200]u8 = undefined;
+    if (d.working()) |a| {
+        text(g, remotePhaseText(a, &buf), f.small, p.accent, detail, .near);
+        const bar: w.RectF = .{ .x = tx, .y = r.y + ui.s(48), .w = @min(tw, ui.s(180)), .h = ui.s(3) };
+        fillRound(g, bar, bar.h / 2, p.accent_soft);
+        if (std.mem.eql(u8, a.phase, "downloading") and a.progress > 0) {
+            fillRound(g, .{ .x = bar.x, .y = bar.y, .w = @max(bar.h, bar.w * @as(f32, @floatCast(a.progress))), .h = bar.h }, bar.h / 2, p.accent);
+        } else {
+            const t: f32 = @floatFromInt(@mod(ui.nowMs(), 1800));
+            const phase = if (t < 900) t / 900 else 2 - t / 900;
+            fillRound(g, .{ .x = bar.x + bar.w * 0.7 * phase, .y = bar.y, .w = bar.w * 0.3, .h = bar.h }, bar.h / 2, p.accent);
+        }
+    } else {
+        var warn = false;
+        const line_text = deviceSummary(d, &buf, &warn);
+        text(g, line_text, f.small, if (warn) p.warn else p.sub, detail, .near);
+    }
+
+    const pill: w.RectF = .{ .x = r.x + r.w - ui.s(10 + 64), .y = r.y + ui.s(16), .w = ui.s(64), .h = ui.s(26) };
+    if (!d.online) {
+        text(g, "연결 안 됨", f.small, p.sub, pill, .far_middle);
+    } else if (d.working() != null) {
+        drawSpinner(g, .{ .x = pill.x + pill.w - ui.s(20), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.accent);
+    } else if (d.updates() > 0) {
+        const hover = isHover(.{ .device_install = i });
+        fillRound(g, pill, ui.s(6), if (hover) p.accent_hover else p.accent);
+        text(g, "업데이트", f.pill, 0xFFFFFFFF, pill, .center);
+        addHit(pill, .{ .device_install = i });
+    } else if (hasInstalled(d)) {
+        drawCheck(g, .{ .x = pill.x + pill.w - ui.s(18), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.good);
+    }
+}
+
+fn hasInstalled(d: DeviceView) bool {
+    for (d.apps) |a| if (a.installed != null) return true;
+    return false;
+}
+
+fn deviceSummary(d: DeviceView, buf: []u8, warn: *bool) []const u8 {
+    for (d.apps) |a| if (std.mem.eql(u8, a.phase, "waiting_quit"))
+        return std.fmt.bufPrint(buf, "{s}을(를) 끄면 바꿔 넣어요", .{a.name}) catch "";
+    for (d.apps) |a| if (std.mem.eql(u8, a.status, "failed") and a.message.len > 0) {
+        warn.* = true;
+        return std.fmt.bufPrint(buf, "{s}: {s}", .{ a.name, a.message }) catch a.message;
+    };
+    const n = d.updates();
+    if (n > 0) {
+        var names: [120]u8 = undefined;
+        var len: usize = 0;
+        for (d.apps) |a| if (a.waitsForUpdate()) {
+            const sep: []const u8 = if (len > 0) ", " else "";
+            if (len + sep.len + a.name.len > names.len) break;
+            @memcpy(names[len..][0..sep.len], sep);
+            len += sep.len;
+            @memcpy(names[len..][0..a.name.len], a.name);
+            len += a.name.len;
+        };
+        return if (d.online)
+            std.fmt.bufPrint(buf, "업데이트 {d}개 · {s}", .{ n, names[0..len] }) catch ""
+        else
+            std.fmt.bufPrint(buf, "연결되면 업데이트해요 · {s}", .{names[0..len]}) catch "";
+    }
+    if (!d.online) return "연결 안 됨";
+    return if (hasInstalled(d)) "모두 최신이에요" else "깔린 카사 앱이 없어요";
+}
+
+fn remotePhaseText(a: RemoteApp, buf: []u8) []const u8 {
+    const what: []const u8 = if (std.mem.eql(u8, a.phase, "queued"))
+        "차례를 기다리는 중"
+    else if (std.mem.eql(u8, a.phase, "verifying"))
+        "확인하는 중"
+    else if (std.mem.eql(u8, a.phase, "installing"))
+        "바꿔 넣는 중"
+    else if (std.mem.eql(u8, a.phase, "downloading") and a.progress > 0)
+        return std.fmt.bufPrint(buf, "{s} 받는 중 {d}%", .{ a.name, @as(u32, @intFromFloat(a.progress * 100)) }) catch "받는 중"
+    else
+        "받는 중";
+    return std.fmt.bufPrint(buf, "{s} {s}", .{ a.name, what }) catch what;
+}
+
+/// 맥은 노트북, Windows 는 모니터 — 선 몇 개로 그린다.
+fn drawDeviceGlyph(g: *w.GpGraphics, r: w.RectF, monitor: bool, color: u32) void {
+    const cx = r.x + r.w / 2;
+    const sw = ui.s(1.6);
+    if (monitor) {
+        strokeRound(g, .{ .x = cx - ui.s(8), .y = r.y + ui.s(9), .w = ui.s(16), .h = ui.s(11) }, ui.s(1.5), sw, color);
+        line(g, &.{ .{ .x = cx, .y = r.y + ui.s(20) }, .{ .x = cx, .y = r.y + ui.s(24) } }, sw, color);
+        line(g, &.{ .{ .x = cx - ui.s(4), .y = r.y + ui.s(24.5) }, .{ .x = cx + ui.s(4), .y = r.y + ui.s(24.5) } }, sw, color);
+    } else {
+        strokeRound(g, .{ .x = cx - ui.s(7), .y = r.y + ui.s(10), .w = ui.s(14), .h = ui.s(10) }, ui.s(1.5), sw, color);
+        line(g, &.{ .{ .x = cx - ui.s(10), .y = r.y + ui.s(23) }, .{ .x = cx + ui.s(10), .y = r.y + ui.s(23) } }, sw, color);
+    }
+}
+
+fn strokeRound(g: *w.GpGraphics, r: w.RectF, radius: f32, width: f32, color: u32) void {
+    const path = roundPath(r, radius) orelse return;
+    defer _ = w.GdipDeletePath(path);
+    var pen: ?*w.GpPen = null;
+    _ = w.GdipCreatePen1(color, width, 2, &pen);
+    defer _ = w.GdipDeletePen(pen.?);
+    _ = w.GdipDrawPath(g, pen.?, path);
+}
+
+fn textButton(g: *w.GpGraphics, f: Fonts, r: w.RectF, label: []const u8, action: Action) void {
+    const p = ui.pal();
+    fillRound(g, r, ui.s(6), if (isHover(action)) (p.accent_soft & 0xFFFFFF) | 0x33000000 else p.accent_soft);
+    text(g, label, f.pill, p.accent, r, .center);
+    addHit(r, action);
+}
+
 fn pillButton(g: *w.GpGraphics, f: Fonts, r: w.RectF, label: []const u8, filled: bool, i: usize) void {
     const p = ui.pal();
     const hover = isHover(.{ .install = i });
@@ -793,12 +1112,13 @@ fn summary(st: ?StateView) []const u8 {
         if (!seen) return "앱을 확인하는 중";
     }
     const n = v.updates();
-    if (n > 0) {
-        const S = struct {
-            var buf: [48]u8 = undefined;
-        };
-        return std.fmt.bufPrint(&S.buf, "업데이트 {d}개가 있어요", .{n}) catch "업데이트가 있어요";
-    }
+    const remote = v.remoteUpdates();
+    const S = struct {
+        var buf: [64]u8 = undefined;
+    };
+    if (n > 0 and remote > 0) return std.fmt.bufPrint(&S.buf, "업데이트 {d}개 · 다른 기기 {d}개", .{ n, remote }) catch "업데이트가 있어요";
+    if (remote > 0) return std.fmt.bufPrint(&S.buf, "다른 기기에 업데이트 {d}개가 있어요", .{remote}) catch "업데이트가 있어요";
+    if (n > 0) return std.fmt.bufPrint(&S.buf, "업데이트 {d}개가 있어요", .{n}) catch "업데이트가 있어요";
     if (v.anyUnknown()) return "최신 판을 확인하지 못했어요";
     for (v.apps) |a| if (a.installed != null) return "모두 최신이에요";
     return "설치할 앱을 골라요";
@@ -864,6 +1184,7 @@ fn sameAction(a: ?Action, b: ?Action) bool {
     if (a == null or b == null) return a == null and b == null;
     return switch (a.?) {
         .install => |i| b.? == .install and b.?.install == i,
+        .device_install => |i| b.? == .device_install and b.?.device_install == i,
         .row => |i| b.? == .row and b.?.row == i,
         else => std.meta.activeTag(a.?) == std.meta.activeTag(b.?),
     };

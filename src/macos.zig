@@ -21,6 +21,20 @@ pub fn findInstalled(arena: std.mem.Allocator, io: Io, dirs: []const []const u8,
     return null;
 }
 
+pub fn openUrl(gpa: std.mem.Allocator, io: Io, url: []const u8) !void {
+    const result = try std.process.run(gpa, io, .{ .argv = &.{ "/usr/bin/open", url } });
+    defer gpa.free(result.stdout);
+    defer gpa.free(result.stderr);
+    if (!result.term.success()) return error.CommandFailed;
+}
+
+/// 「시스템 설정 → 일반 → 정보」의 이름. 다른 기기 화면에 이 이름으로 뜬다.
+pub fn deviceName(arena: std.mem.Allocator, io: Io) []const u8 {
+    const out = runOk(arena, io, &.{ "/usr/sbin/scutil", "--get", "ComputerName" }) catch return "Mac";
+    const name = std.mem.trim(u8, out, " \r\n\t");
+    return if (name.len > 0) name else "Mac";
+}
+
 /// 그 번들 안의 실행 파일이 돌고 있나. 돌고 있으면 바꿔 넣지 않는다.
 pub fn isRunning(gpa: std.mem.Allocator, io: Io, app_path: []const u8) bool {
     const pattern = std.fmt.allocPrint(gpa, "{s}/Contents/MacOS/", .{app_path}) catch return false;

@@ -6,21 +6,22 @@ const catalog = @import("catalog.zig");
 const github = @import("github.zig");
 const download = @import("download.zig");
 const platform = @import("platform.zig");
+const fleet = @import("fleet.zig");
 
 /// `unknown` 은 최신 판을 아직 한 번도 못 읽은 것, `failed` 는 설치가 실패한 것이다.
 pub const Status = enum { checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed };
 pub const Phase = enum { idle, queued, waiting_quit, downloading, verifying, installing };
 
-fn Text(comptime n: usize) type {
+pub fn Text(comptime n: usize) type {
     return struct {
         buf: [n]u8 = undefined,
         len: usize = 0,
 
-        fn set(self: *@This(), s: []const u8) void {
+        pub fn set(self: *@This(), s: []const u8) void {
             self.len = @min(s.len, n);
             @memcpy(self.buf[0..self.len], s[0..self.len]);
         }
-        fn get(self: *const @This()) []const u8 {
+        pub fn get(self: *const @This()) []const u8 {
             return self.buf[0..self.len];
         }
     };
@@ -67,6 +68,8 @@ pub const Engine = struct {
     refresh_wanted: bool = true,
     stop: std.atomic.Value(bool) = .init(false),
     worker: ?Io.Future(void) = null,
+    /// 로그인했으면 내 기기들 묶음. 상태 JSON 에 같이 싣는다.
+    fleet: ?*fleet.Fleet = null,
 
     pub fn create(gpa: std.mem.Allocator, io: Io, options: Options) !*Engine {
         const e = try gpa.create(Engine);
@@ -369,7 +372,51 @@ pub const Engine = struct {
             .checked_at_ms = e.checked_at_ms,
             .@"error" = e.last_error.get(),
             .apps = views,
+            .fleet = FleetView{ .f = e.fleet },
         }, .{});
+    }
+
+    /// 관문에 올리는 이 기기 판(`PUT /relay/launcher/state`). 다른 기기 화면에 그대로 뜬다.
+    pub fn reportJson(e: *Engine, gpa: std.mem.Allocator, device_name: []const u8) ![]u8 {
+        e.mutex.lockUncancelable(e.io);
+        defer e.mutex.unlock(e.io);
+        const Report = struct {
+            id: []const u8,
+            name: []const u8,
+            installed: ?[]const u8,
+            latest: ?[]const u8,
+            status: Status,
+            phase: Phase,
+            progress: f64,
+            message: []const u8,
+        };
+        const reports = try gpa.alloc(Report, e.apps.len);
+        defer gpa.free(reports);
+        for (e.apps, e.cat.apps, reports) |*st, app, *r| {
+            const total = st.progress.total.load(.monotonic);
+            const done = st.progress.done.load(.monotonic);
+            const fraction: f64 = if (st.phase == .downloading and total > 0) @as(f64, @floatFromInt(done)) / @as(f64, @floatFromInt(total)) else 0;
+            r.* = .{
+                .id = app.id,
+                .name = app.name,
+                .installed = if (st.installed.len > 0) st.installed.get() else null,
+                .latest = if (st.latest.len > 0) st.latest.get() else null,
+                .status = st.status,
+                .phase = st.phase,
+                // 100 단계로 줄여 올린다 — 받는 동안 바이트마다 판이 바뀐 것으로 보이지 않게.
+                .progress = @round(fraction * 100) / 100,
+                .message = st.message.get(),
+            };
+        }
+        return std.json.Stringify.valueAlloc(gpa, .{ .name = device_name, .os = platform.os_key, .apps = reports }, .{});
+    }
+};
+
+const FleetView = struct {
+    f: ?*fleet.Fleet,
+
+    pub fn jsonStringify(self: FleetView, w: *std.json.Stringify) !void {
+        if (self.f) |f| try f.writeView(w) else try w.write(null);
     }
 };
 

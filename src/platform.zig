@@ -58,6 +58,14 @@ pub fn appPath(gpa: std.mem.Allocator, dir: []const u8, s: Spec) ![]u8 {
         std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, s.name });
 }
 
+pub fn openUrl(gpa: std.mem.Allocator, io: Io, url: []const u8) !void {
+    return impl.openUrl(gpa, io, url);
+}
+
+pub fn deviceName(arena: std.mem.Allocator, io: Io) []const u8 {
+    return impl.deviceName(arena, io);
+}
+
 pub fn install(gpa: std.mem.Allocator, io: Io, package: []const u8, s: Spec, dest_dir: []const u8, work_dir: []const u8) !void {
     return switch (builtin.os.tag) {
         .macos => impl.installDmg(gpa, io, .{ .dmg = package, .bundle = s.name, .team = s.team, .dest_dir = dest_dir, .work_dir = work_dir }),
