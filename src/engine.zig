@@ -99,7 +99,7 @@ pub const Engine = struct {
         return e;
     }
 
-    /// 뒤 일꾼은 Io 가 띄운 스레드에서 돈다 — Io 밖에서 띄운 스레드에서는 Windows 의 받기가 멈췄다.
+    /// 뒤 일꾼은 엔진의 Io 가 띄운 스레드에서 돈다.
     pub fn start(e: *Engine) !void {
         e.worker = try e.io.concurrent(run, .{e});
     }
