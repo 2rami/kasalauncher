@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateBadge() {
         let badge = !launcher.state.updates.isEmpty
         statusItem.button?.image = Mark.menuBarImage(badge: badge)
-        statusItem.button?.toolTip = badge ? "\(Brand.shared.name) · 업데이트 \(launcher.state.updates.count)개" : Brand.shared.name
+        statusItem.button?.toolTip = badge ? T("tooltip_updates", Brand.shared.name, "\(launcher.state.updates.count)") : Brand.shared.name
     }
 
     @objc private func toggle() {

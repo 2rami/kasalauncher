@@ -8,6 +8,7 @@ const download = @import("download.zig");
 const platform = @import("platform.zig");
 const fleet = @import("fleet.zig");
 const channel = @import("channel.zig");
+const brand = @import("brand.zig");
 const builtin = @import("builtin");
 
 /// `unknown` 은 최신 판을 아직 한 번도 못 읽은 것, `failed` 는 설치가 실패한 것, `locked` 는 창구 앱인데 이 계정이 창구 열쇠를 못 받은 것이다.
@@ -49,6 +50,7 @@ pub const Options = struct {
     cache_dir: []const u8,
     home: []const u8,
     catalog_json: []const u8 = catalog.default_json,
+    lang: brand.Lang = .ko,
 };
 
 pub const Engine = struct {
@@ -56,6 +58,8 @@ pub const Engine = struct {
     io: Io,
     arena: std.heap.ArenaAllocator,
     cat: catalog.Catalog,
+    /// 화면 글(한국어·영어 중 고른 것). 엔진이 남기는 알림·오류도 이 말로 쓴다.
+    look: brand.Brand,
     apps: []AppState,
     dirs: []const []const u8,
     default_dest: []const u8,
@@ -85,6 +89,7 @@ pub const Engine = struct {
             .io = io,
             .arena = .init(gpa),
             .cat = undefined,
+            .look = undefined,
             .apps = &.{},
             .dirs = &.{},
             .default_dest = "",
@@ -94,6 +99,7 @@ pub const Engine = struct {
         errdefer e.arena.deinit();
         const a = e.arena.allocator();
         e.cat = try catalog.parse(a, try a.dupe(u8, options.catalog_json));
+        e.look = try brand.parse(a, options.lang);
         e.apps = try a.alloc(AppState, e.cat.apps.len);
         for (e.apps) |*s| s.* = .{};
         e.cache_dir = try a.dupe(u8, options.cache_dir);
@@ -290,7 +296,7 @@ pub const Engine = struct {
                 .up_to_date;
             st.message.set("");
             // 창구 앱의 실패는 그 줄에만 — GitHub 한도 같은 판 전체 알림과 섞지 않는다.
-            if (failure) |err| if (app.channel != null) st.message.set(describe(err)) else e.last_error.set(describe(err));
+            if (failure) |err| if (app.channel != null) st.message.set(e.look.t(errKey(err))) else e.last_error.set(e.look.t(errKey(err)));
         }
 
         e.mutex.lockUncancelable(e.io);
@@ -321,7 +327,7 @@ pub const Engine = struct {
         if (creds != null and installed_dir.len > 0 and platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
             if (platform.hasUpdateConfig(e.io, e.home, sp)) {
                 platform.askSelfUpdate(e.gpa, e.io, e.home, dest_dir, sp) catch |err| return e.finish(i, err);
-                return e.note(i, "쓰지 않을 때 스스로 바꿔 넣어요");
+                return e.note(i, e.look.t("self_update_note"));
             }
             platform.ensureUpdateConfig(e.gpa, e.io, e.home, sp, creds.?.url, creds.?.token) catch {};
         }
@@ -336,7 +342,7 @@ pub const Engine = struct {
             e.mutex.lockUncancelable(e.io);
             defer e.mutex.unlock(e.io);
             st.phase = .waiting_quit;
-            st.message.set("앱을 끄면 바로 바꿔 넣어요");
+            st.message.set(e.look.t("quit_to_swap"));
             return;
         }
         e.setPhase(i, .installing);
@@ -390,7 +396,7 @@ pub const Engine = struct {
         st.phase = .idle;
         if (err) |x| {
             st.status = .failed;
-            st.message.set(describe(x));
+            st.message.set(e.look.t(errKey(x)));
         } else {
             st.message.set("");
         }
@@ -430,8 +436,8 @@ pub const Engine = struct {
             };
             v.* = .{
                 .id = app.id,
-                .name = app.name,
-                .tagline = app.tagline,
+                .name = e.appName(app),
+                .tagline = if (e.look.lang == .en and app.tagline_en.len > 0) app.tagline_en else app.tagline,
                 .installed = if (st.installed.len > 0) st.installed.get() else null,
                 .latest = if (st.latest.len > 0) st.latest.get() else null,
                 .status = st.status,
@@ -444,12 +450,17 @@ pub const Engine = struct {
         }
         return std.json.Stringify.valueAlloc(gpa, .{
             .os = platform.os_key,
+            .lang = e.look.lang,
             .checking = e.checking,
             .checked_at_ms = e.checked_at_ms,
             .@"error" = e.last_error.get(),
             .apps = views,
             .fleet = FleetView{ .f = e.fleet },
         }, .{});
+    }
+
+    pub fn appName(e: *const Engine, app: catalog.App) []const u8 {
+        return if (e.look.lang == .en and app.name_en.len > 0) app.name_en else app.name;
     }
 
     /// 관문에 올리는 이 기기 판(`PUT /relay/launcher/state`). 다른 기기 화면에 그대로 뜬다.
@@ -474,7 +485,7 @@ pub const Engine = struct {
             const fraction: f64 = if (st.phase == .downloading and total > 0) @as(f64, @floatFromInt(done)) / @as(f64, @floatFromInt(total)) else 0;
             r.* = .{
                 .id = app.id,
-                .name = app.name,
+                .name = e.appName(app),
                 .installed = if (st.installed.len > 0) st.installed.get() else null,
                 .latest = if (st.latest.len > 0) st.latest.get() else null,
                 .status = st.status,
@@ -508,27 +519,27 @@ const FleetView = struct {
     }
 };
 
-/// 화면에 그대로 싣는 짧은 이유.
-pub fn describe(err: anyerror) []const u8 {
+/// 오류의 글 열쇠(`brand.json` 의 `err_*`). 화면 말은 그 화면이 고른 언어로 찾는다.
+pub fn errKey(err: anyerror) []const u8 {
     return switch (err) {
-        error.RateLimited => "GitHub 확인 한도에 걸렸어요. 잠시 뒤 다시 확인해요",
-        error.RepoNotFound => "앱 저장소를 찾지 못했어요",
-        error.ChecksumMismatch => "받은 파일이 원본과 달라 설치하지 않았어요",
-        error.MissingChecksum => "원본 해시가 없어 설치하지 않았어요",
-        error.SignatureInvalid => "앱 서명이 올바르지 않아 설치하지 않았어요",
-        error.WrongSigningTeam => "서명한 팀이 달라 설치하지 않았어요",
-        error.BundleNotInImage => "설치 파일 안에 앱이 없어요",
-        error.UnsupportedPlatform => "이 OS용 판이 없어요",
-        error.CommandFailed => "설치 도구가 실패했어요",
-        error.ElevationDeclined => "관리자 승인이 없어 설치하지 않았어요",
-        error.InstallerBusy => "다른 설치가 진행 중이에요. 끝나면 다시 해요",
-        error.ChannelDenied => "이 계정은 이 앱의 창구를 받지 않아요",
-        error.NotPublished => "아직 올라온 판이 없어요",
-        error.BadManifest => "창구가 알려 준 판이 이상해 받지 않았어요",
-        error.UnpackFailed => "받은 묶음을 풀지 못했어요",
-        error.BuildRecordMissing, error.WrongPlatform => "묶음의 빌드 기록이 맞지 않아 설치하지 않았어요",
-        error.TestBuild => "시험용 판이라 설치하지 않았어요",
-        error.NoInstallFolder => "설치할 폴더를 정하지 못했어요",
-        else => "연결하지 못했어요",
+        error.RateLimited => "err_rate_limited",
+        error.RepoNotFound => "err_repo_not_found",
+        error.ChecksumMismatch => "err_checksum",
+        error.MissingChecksum => "err_missing_checksum",
+        error.SignatureInvalid => "err_signature",
+        error.WrongSigningTeam => "err_team",
+        error.BundleNotInImage => "err_bundle_missing",
+        error.UnsupportedPlatform => "err_unsupported",
+        error.CommandFailed => "err_command",
+        error.ElevationDeclined => "err_elevation",
+        error.InstallerBusy => "err_busy",
+        error.ChannelDenied => "err_channel_denied",
+        error.NotPublished => "err_not_published",
+        error.BadManifest => "err_bad_manifest",
+        error.UnpackFailed => "err_unpack",
+        error.BuildRecordMissing, error.WrongPlatform => "err_build_record",
+        error.TestBuild => "err_test_build",
+        error.NoInstallFolder => "err_no_folder",
+        else => "err_network",
     };
 }

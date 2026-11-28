@@ -14,6 +14,7 @@ const Io = std.Io;
 const engine = @import("engine.zig");
 const fleet = @import("fleet.zig");
 const platform = @import("platform.zig");
+const brand = @import("brand.zig");
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
@@ -37,6 +38,7 @@ pub fn main(init: std.process.Init) !void {
         .apps_dir = env.get("KASALAUNCHER_APPS_DIR"),
         .cache_dir = cache,
         .home = home,
+        .lang = brand.detect(env.get("KASALAUNCHER_LANG") orelse env.get("LANG")),
     });
     defer e.destroy();
     const f = try fleet.Fleet.create(gpa, io, e, .{
@@ -62,11 +64,11 @@ pub fn main(init: std.process.Init) !void {
             switch (state) {
                 .signing_in => try io.sleep(.fromMilliseconds(200), .awake),
                 .signed_in => {
-                    try w.print("로그인했어요\n", .{});
+                    try w.print("{s}\n", .{e.look.t("done_title")});
                     return w.flush();
                 },
                 .signed_out => {
-                    try w.print("{s}\n", .{if (message.len > 0) message else "로그인하지 못했어요"});
+                    try w.print("{s}\n", .{if (message.len > 0) message else e.look.t("login_failed")});
                     try w.flush();
                     std.process.exit(1);
                 },
@@ -79,14 +81,14 @@ pub fn main(init: std.process.Init) !void {
         var in = Io.File.stdin().reader(io, &in_buf);
         const line = (try in.interface.takeDelimiter('\n')) orelse "";
         try f.loginPassword(args[2], std.mem.trim(u8, line, " \r\n"));
-        try w.print("로그인했어요\n", .{});
+        try w.print("{s}\n", .{e.look.t("done_title")});
         return w.flush();
     }
     if (std.mem.eql(u8, cmd, "logout")) {
         f.logout();
         try f.start();
         while (!logoutSent(f)) try io.sleep(.fromMilliseconds(100), .awake);
-        try w.print("로그아웃했어요\n", .{});
+        try w.print("{s}\n", .{e.look.t("signed_out")});
         return w.flush();
     }
     if (std.mem.eql(u8, cmd, "remote-install")) {

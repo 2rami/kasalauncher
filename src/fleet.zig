@@ -86,7 +86,7 @@ pub const Fleet = struct {
         f.gateway = try a.dupe(u8, std.mem.trimEnd(u8, options.gateway, "/"));
         f.config_dir = try a.dupe(u8, options.config_dir);
         f.device_name = try a.dupe(u8, options.device_name);
-        f.look = try brand.parse(a);
+        f.look = eng.look;
         Io.Dir.cwd().createDirPath(io, f.config_dir) catch {};
         try f.loadMachineId();
         f.loadSession();
@@ -120,7 +120,7 @@ pub const Fleet = struct {
         f.state = .signing_in;
         f.login_wanted = provider;
         f.login_cancel = false;
-        f.message.set("브라우저에서 로그인해 주세요");
+        f.message.set(f.look.t("browser_login"));
     }
 
     /// 아이디·비밀번호 로그인(`kasalauncher-cli login`). 화면은 Google·GitHub 만 쓴다.
@@ -135,7 +135,7 @@ pub const Fleet = struct {
             .password = password,
             .kind = "launcher",
             .machine_id = &f.machine_id,
-            .label = try std.fmt.allocPrint(arena, "카사런처 · {s}", .{f.device_name}),
+            .label = try f.deviceLabel(arena),
         }, .{});
         const reply = try relay.call(arena, &client, .{ .method = .POST, .url = try f.endpoint(arena, "/relay/login"), .json = body });
         if (reply.status == .unauthorized) return error.BadCredentials;
@@ -336,14 +336,14 @@ pub const Fleet = struct {
                 .json = body,
             }) catch |err| {
                 if (err == error.Canceled) return err;
-                f.setMessage(epoch, "다른 기기에 맡기지 못했어요");
+                f.setMessage(epoch, f.look.t("remote_failed"));
                 continue;
             };
             switch (reply.status) {
                 .ok => f.setMessage(epoch, ""),
-                .unauthorized => return f.signOutIf(epoch, "다시 로그인해 주세요"),
-                .conflict => f.setMessage(epoch, "그 기기가 지금 연결돼 있지 않아요"),
-                else => f.setMessage(epoch, "다른 기기에 맡기지 못했어요"),
+                .unauthorized => return f.signOutIf(epoch, f.look.t("sign_in_again")),
+                .conflict => f.setMessage(epoch, f.look.t("device_offline")),
+                else => f.setMessage(epoch, f.look.t("remote_failed")),
             }
         }
 
@@ -362,7 +362,7 @@ pub const Fleet = struct {
         };
         switch (reply.status) {
             .ok => sent.* = .{ .hash = hash, .at_ms = now, .epoch = epoch },
-            .unauthorized => f.signOutIf(epoch, "다시 로그인해 주세요"),
+            .unauthorized => f.signOutIf(epoch, f.look.t("sign_in_again")),
             else => {},
         }
     }
@@ -376,7 +376,7 @@ pub const Fleet = struct {
         switch (reply.status) {
             .ok => {},
             .unauthorized => {
-                f.signOutIf(epoch, "다시 로그인해 주세요");
+                f.signOutIf(epoch, f.look.t("sign_in_again"));
                 return false;
             },
             // 창구 길을 모르는 옛 관문 — 창구 앱만 잠근 채로 둔다.
@@ -443,12 +443,12 @@ pub const Fleet = struct {
         switch (reply.status) {
             .ok => {},
             .unauthorized, .forbidden => {
-                f.signOutIf(epoch, "다시 로그인해 주세요");
+                f.signOutIf(epoch, f.look.t("sign_in_again"));
                 return true;
             },
             // 관문이 아직 런처 길을 모르는 판이다.
             .not_found => {
-                f.setMessage(epoch, "계정 서버가 아직 기기 묶음을 모르는 판이에요");
+                f.setMessage(epoch, f.look.t("gateway_old"));
                 return false;
             },
             else => return false,
@@ -479,7 +479,7 @@ pub const Fleet = struct {
                 .integer => |i| @intCast(@max(0, i)),
                 else => null,
             } else null;
-            if (std.mem.eql(u8, f.message.get(), "계정 서버가 아직 기기 묶음을 모르는 판이에요")) f.message.set("");
+            if (std.mem.eql(u8, f.message.get(), f.look.t("gateway_old"))) f.message.set("");
         }
         f.mutex.unlock(f.io);
         if (!keep) return true;
@@ -500,7 +500,7 @@ pub const Fleet = struct {
             f.mutex.lockUncancelable(f.io);
             defer f.mutex.unlock(f.io);
             f.state = .signed_out;
-            f.message.set(describe(err));
+            f.message.set(f.look.t(loginErrKey(err)));
             return;
         };
         f.saveSession(arena, session) catch {};
@@ -542,7 +542,7 @@ pub const Fleet = struct {
             .provider = @tagName(provider),
             .kind = "launcher",
             .machine_id = &f.machine_id,
-            .label = try std.fmt.allocPrint(arena, "카사런처 · {s}", .{f.device_name}),
+            .label = try f.deviceLabel(arena),
             .code_challenge = challenge,
             .code_challenge_method = "S256",
             .redirect_uri = redirect,
@@ -616,6 +616,12 @@ pub const Fleet = struct {
             if (cancel) return error.LoginCanceled;
         }
         return error.Timeout;
+    }
+
+    /// 관문 기기 목록에 보일 이름 — 「카사런처 · 기기 이름」.
+    fn deviceLabel(f: *Fleet, arena: std.mem.Allocator) ![]const u8 {
+        var buf: [200]u8 = undefined;
+        return arena.dupe(u8, f.look.f(&buf, "device_label", &.{ f.look.t("name"), f.device_name }));
     }
 
     fn endpoint(f: *Fleet, arena: std.mem.Allocator, route: []const u8) ![]u8 {
@@ -727,9 +733,10 @@ fn mark_png_base64(arena: std.mem.Allocator) ![]const u8 {
 fn callbackPage(arena: std.mem.Allocator, look: brand.Brand, done: bool) ![]const u8 {
     const c = look.colors;
     const fills = [_][2][]const u8{
-        .{ "%name%", look.name },                      .{ "%account%", look.account },
-        .{ "%title%", if (done) look.copy.done_title else look.copy.denied_title },
-        .{ "%body%", if (done) look.copy.done_body else look.copy.denied_body },
+        .{ "%lang%", @tagName(look.lang) },
+        .{ "%name%", look.t("name") },                 .{ "%account%", look.t("account") },
+        .{ "%title%", look.t(if (done) "done_title" else "denied_title") },
+        .{ "%body%", look.t(if (done) "done_body" else "denied_body") },
         .{ "%badge%", if (done) "ok" else "no" },
         .{ "%bg0%", c.background[0] },                 .{ "%bg1%", c.background[1] },
         .{ "%card0%", c.card[0] },                     .{ "%card1%", c.card[1] },
@@ -820,14 +827,14 @@ fn pendingUpdates(device: std.json.ObjectMap) usize {
     return n;
 }
 
-pub fn describe(err: anyerror) []const u8 {
+fn loginErrKey(err: anyerror) []const u8 {
     return switch (err) {
         error.LoginCanceled => "",
-        error.AccessDenied => "로그인을 취소했어요",
-        error.Timeout => "로그인 시간이 지났어요. 다시 해 주세요",
-        error.NotLinked => "이 계정은 아직 카사 계정에 연결돼 있지 않아요",
-        error.LoginUnavailable => "계정 서버가 로그인을 받지 않아요",
-        else => "로그인하지 못했어요",
+        error.AccessDenied => "login_canceled",
+        error.Timeout => "login_timeout",
+        error.NotLinked => "not_linked",
+        error.LoginUnavailable => "login_unavailable",
+        else => "login_failed",
     };
 }
 
@@ -845,7 +852,7 @@ test "login result page fills every brand slot" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const look = try brand.parse(a);
+    const look = try brand.parse(a, .en);
     for ([_]bool{ true, false }) |done| {
         const page = try callbackPage(a, look, done);
         try std.testing.expect(std.mem.startsWith(u8, page, "HTTP/1.1 200 OK\r\n"));
@@ -854,6 +861,6 @@ test "login result page fills every brand slot" {
             std.debug.print("빈 자리 {s}\n", .{word});
             return error.UnfilledSlot;
         };
-        try std.testing.expect(std.mem.indexOf(u8, page, if (done) look.copy.done_title else look.copy.denied_title) != null);
+        try std.testing.expect(std.mem.indexOf(u8, page, look.t(if (done) "done_title" else "denied_title")) != null);
     }
 }

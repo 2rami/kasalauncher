@@ -43,6 +43,9 @@ pub const App = struct {
     id: []const u8,
     name: []const u8,
     tagline: []const u8 = "",
+    /// 영어판 이름·소개. 비었으면 한국어 것을 쓴다.
+    name_en: []const u8 = "",
+    tagline_en: []const u8 = "",
     repo: []const u8 = "",
     /// 있으면 GitHub 대신 관문이 허락한 업데이트 창구에서 최신 판을 읽는다.
     channel: ?[]const u8 = null,

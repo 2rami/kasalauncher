@@ -211,10 +211,12 @@ const Ui = struct {
     logos: [3]?*w.GpBitmap = .{ null, null, null },
     app_icons: [app_icon_ids.len]?*w.GpBitmap = @splat(null),
     launcher_icon: ?*w.GpBitmap = null,
-    title_text: [:0]const u16 = L("런처"),
-    menu_open_text: [:0]const u16 = L("열기"),
-    menu_quit_text: [:0]const u16 = L("끝내기"),
-    menu_logout_text: [:0]const u16 = L("로그아웃"),
+    title_text: [:0]const u16 = L(""),
+    menu_open_text: [:0]const u16 = L(""),
+    menu_quit_text: [:0]const u16 = L(""),
+    menu_logout_text: [:0]const u16 = L(""),
+    menu_check_text: [:0]const u16 = L(""),
+    menu_login_text: [:0]const u16 = L(""),
     hwnd: w.HWND = undefined,
     raw: []u8 = &.{},
     parsed: ?std.json.Parsed(StateView) = null,
@@ -267,7 +269,8 @@ pub fn main(init: std.process.Init) !void {
     const local = init.environ_map.get("LOCALAPPDATA") orelse home;
     const cache = init.environ_map.get("KASALAUNCHER_CACHE_DIR") orelse try std.fmt.allocPrint(init.arena.allocator(), "{s}\\KasaLauncher", .{local});
     const config = init.environ_map.get("KASALAUNCHER_CONFIG_DIR") orelse try std.fmt.allocPrint(init.arena.allocator(), "{s}\\KasaLauncher", .{local});
-    const eng = try engine.Engine.create(gpa, io, .{ .cache_dir = cache, .home = home });
+    const lang_hint = init.environ_map.get("KASALAUNCHER_LANG") orelse (if ((GetUserDefaultUILanguage() & 0x3FF) == 0x12) "ko" else "en");
+    const eng = try engine.Engine.create(gpa, io, .{ .cache_dir = cache, .home = home, .lang = brand.detect(lang_hint) });
     defer eng.destroy();
     const fl = try fleet.Fleet.create(gpa, io, eng, .{
         .gateway = init.environ_map.get("KASALAUNCHER_GATEWAY") orelse fleet.default_gateway,
@@ -278,13 +281,16 @@ pub fn main(init: std.process.Init) !void {
     try eng.start();
     try fl.start();
 
-    const look = try brand.parse(init.arena.allocator());
+    const look = eng.look;
     ui = .{ .gpa = gpa, .io = io, .eng = eng, .fleet = fl, .look = look, .palettes = .{ Palette.from(look, false), Palette.from(look, true) } };
     const a = init.arena.allocator();
-    ui.title_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.name);
-    ui.menu_open_text = try std.unicode.utf8ToUtf16LeAllocZ(a, try std.fmt.allocPrint(a, "{s} 열기", .{look.name}));
-    ui.menu_quit_text = try std.unicode.utf8ToUtf16LeAllocZ(a, try std.fmt.allocPrint(a, "{s} 끝내기", .{look.name}));
-    ui.menu_logout_text = try std.unicode.utf8ToUtf16LeAllocZ(a, try std.fmt.allocPrint(a, "{s}에서 로그아웃", .{look.account}));
+    ui.title_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.t("name"));
+    var label_buf: [160]u8 = undefined;
+    ui.menu_open_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.f(&label_buf, "open_app", &.{look.t("name")}));
+    ui.menu_quit_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.f(&label_buf, "quit_app", &.{look.t("name")}));
+    ui.menu_logout_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.f(&label_buf, "sign_out_of", &.{look.t("account")}));
+    ui.menu_check_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.t("check_again"));
+    ui.menu_login_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.t("open_at_login"));
     loadLogos();
     readTheme();
     const inst = w.GetModuleHandleW(null);
@@ -414,6 +420,8 @@ fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi)
 fn pointOf(lp: w.LPARAM) w.POINT {
     return .{ .x = @as(i16, @truncate(lp)), .y = @as(i16, @truncate(lp >> 16)) };
 }
+
+extern "kernel32" fn GetUserDefaultUILanguage() callconv(.winapi) u16;
 
 // --- 상태 ---
 
@@ -618,16 +626,16 @@ fn runMenuChoice(choice: usize) void {
 fn panelMenu() void {
     const signed_in = if (ui.state()) |st| if (st.fleet) |f| f.signedIn() else false else false;
     if (signed_in) return runMenuChoice(popupMenu(&.{
-        .{ .id = 1, .text = L("다시 확인") },
-        .{ .id = 2, .text = L("로그인할 때 열기"), .checked = startsAtLogin() },
+        .{ .id = 1, .text = ui.menu_check_text },
+        .{ .id = 2, .text = ui.menu_login_text, .checked = startsAtLogin() },
         .{ .id = 0, .text = null },
         .{ .id = 5, .text = ui.menu_logout_text },
         .{ .id = 0, .text = null },
         .{ .id = 3, .text = ui.menu_quit_text },
     }));
     runMenuChoice(popupMenu(&.{
-        .{ .id = 1, .text = L("다시 확인") },
-        .{ .id = 2, .text = L("로그인할 때 열기"), .checked = startsAtLogin() },
+        .{ .id = 1, .text = ui.menu_check_text },
+        .{ .id = 2, .text = ui.menu_login_text, .checked = startsAtLogin() },
         .{ .id = 0, .text = null },
         .{ .id = 3, .text = ui.menu_quit_text },
     }));
@@ -636,8 +644,8 @@ fn panelMenu() void {
 fn trayMenu() void {
     runMenuChoice(popupMenu(&.{
         .{ .id = 4, .text = ui.menu_open_text },
-        .{ .id = 1, .text = L("다시 확인") },
-        .{ .id = 2, .text = L("로그인할 때 열기"), .checked = startsAtLogin() },
+        .{ .id = 1, .text = ui.menu_check_text },
+        .{ .id = 2, .text = ui.menu_login_text, .checked = startsAtLogin() },
         .{ .id = 0, .text = null },
         .{ .id = 3, .text = ui.menu_quit_text },
     }));
@@ -649,7 +657,7 @@ fn addTray() void {
     var nid: w.NOTIFYICONDATAW = .{ .hWnd = ui.hwnd, .uFlags = w.NIF_MESSAGE | w.NIF_ICON | w.NIF_TIP | w.NIF_SHOWTIP, .uCallbackMessage = tray_msg };
     ui.tray_badge = null;
     nid.hIcon = trayIcon(false);
-    setTip(&nid, ui.look.name);
+    setTip(&nid, ui.look.t("name"));
     ui.tray_added = w.Shell_NotifyIconW(w.NIM_ADD, &nid) != 0;
     nid.uVersion = 4;
     _ = w.Shell_NotifyIconW(w.NIM_SETVERSION, &nid);
@@ -669,7 +677,9 @@ fn refreshTray() void {
     var nid: w.NOTIFYICONDATAW = .{ .hWnd = ui.hwnd, .uFlags = w.NIF_ICON | w.NIF_TIP | w.NIF_SHOWTIP };
     nid.hIcon = trayIcon(badge);
     var tip: [64]u8 = undefined;
-    setTip(&nid, if (badge) std.fmt.bufPrint(&tip, "{s} · 업데이트 {d}개", .{ ui.look.name, n }) catch ui.look.name else ui.look.name);
+    var count_buf: [16]u8 = undefined;
+    const count = std.fmt.bufPrint(&count_buf, "{d}", .{n}) catch "";
+    setTip(&nid, if (badge) ui.look.f(&tip, "tooltip_updates", &.{ ui.look.t("name"), count }) else ui.look.t("name"));
     _ = w.Shell_NotifyIconW(w.NIM_MODIFY, &nid);
     ui.tray_badge = badge;
 }
@@ -792,7 +802,7 @@ fn drawPanel(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, width_px: f32) void {
     // 머리
     var y = ui.s(14);
     drawMarkTile(g, .{ .x = ui.s(16), .y = y, .w = ui.s(28), .h = ui.s(28) });
-    text(g, ui.look.name, f.title, p.text, .{ .x = ui.s(54), .y = y - ui.s(2), .w = W - ui.s(110), .h = ui.s(20) }, .near);
+    text(g, ui.look.t("name"), f.title, p.text, .{ .x = ui.s(54), .y = y - ui.s(2), .w = W - ui.s(110), .h = ui.s(20) }, .near);
     text(g, summary(st), f.body, p.sub, .{ .x = ui.s(54), .y = y + ui.s(16), .w = W - ui.s(110), .h = ui.s(16) }, .near);
     const refresh: w.RectF = .{ .x = W - ui.s(16 + 26), .y = y + ui.s(1), .w = ui.s(26), .h = ui.s(26) };
     const checking = if (st) |v| v.checking else true;
@@ -813,9 +823,9 @@ fn drawPanel(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, width_px: f32) void {
             fillRound(g, r, ui.s(8), if (isHover(action) and !busy) p.accent_hover else p.accent);
             var label_buf: [64]u8 = undefined;
             const label = if (busy)
-                "업데이트하는 중"
+                ui.look.t("updating")
             else
-                std.fmt.bufPrint(&label_buf, "{s}  ·  {d}", .{ if (everywhere) "모든 기기 업데이트" else "모두 업데이트", n + remote }) catch "모두 업데이트";
+                std.fmt.bufPrint(&label_buf, "{s}  ·  {d}", .{ ui.look.t(if (everywhere) "update_everywhere" else "update_all"), n + remote }) catch ui.look.t("update_all");
             text(g, label, f.pill, 0xFFFFFFFF, r, .center);
             if (!busy) addHit(r, action);
             y += ui.s(32 + 10);
@@ -897,13 +907,13 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
                 fillRound(g, .{ .x = bar.x + bar.w * 0.7 * phase, .y = bar.y, .w = bar.w * 0.3, .h = bar.h }, bar.h / 2, p.accent);
             }
         },
-        .waiting_quit => text(g, "앱을 끄면 바로 바꿔 넣어요", f.small, p.sub, detail_rect, .near),
+        .waiting_quit => text(g, ui.look.t("quit_to_swap"), f.small, p.sub, detail_rect, .near),
         .idle => if (a.status == .failed and a.message.len > 0) {
             text(g, a.message, f.small, p.warn, detail_rect, .near);
         } else if (a.message.len > 0) {
             text(g, a.message, f.small, p.sub, detail_rect, .near);
         } else if (a.status == .locked) {
-            const line_text = if (a.installed) |v| std.fmt.bufPrint(&buf, "{s} · 로그인 필요", .{v}) catch v else "로그인하면 받을 수 있어요";
+            const line_text = if (a.installed) |v| ui.look.f(&buf, "locked_installed", &.{v}) else ui.look.t("locked");
             text(g, line_text, f.small, p.sub, detail_rect, .near);
         } else if (a.status == .update_available and a.installed != null and a.latest != null) {
             const from_w = measure(g, a.installed.?, f.small);
@@ -926,13 +936,13 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
     switch (a.phase) {
         .downloading, .queued, .verifying, .installing => drawSpinner(g, .{ .x = pill.x + pill.w - ui.s(20), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.accent),
         else => switch (a.status) {
-            .update_available => pillButton(g, f, pill, "업데이트", true, i),
-            .not_installed => pillButton(g, f, pill, "설치", false, i),
-            .failed => if (a.latest != null) pillButton(g, f, pill, "다시", false, i),
+            .update_available => pillButton(g, f, pill, ui.look.t("update"), true, i),
+            .not_installed => pillButton(g, f, pill, ui.look.t("install"), false, i),
+            .failed => if (a.latest != null) pillButton(g, f, pill, ui.look.t("retry"), false, i),
             .up_to_date => drawCheck(g, .{ .x = pill.x + pill.w - ui.s(18), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.good),
-            .unreleased => text(g, "준비 중", f.small, p.sub, pill, .far_middle),
+            .unreleased => text(g, ui.look.t("coming_soon"), f.small, p.sub, pill, .far_middle),
             .locked => drawLock(g, .{ .x = pill.x + pill.w - ui.s(16), .y = pill.y + ui.s(6), .w = ui.s(12), .h = ui.s(14) }, p.sub),
-            .unknown => text(g, "확인 못 함", f.small, p.sub, pill, .far_middle),
+            .unknown => text(g, ui.look.t("unknown_short"), f.small, p.sub, pill, .far_middle),
             else => {},
         },
     }
@@ -1001,8 +1011,8 @@ fn accountChip(g: *w.GpGraphics, f: Fonts, name: []const u8, right: f32, y: f32)
 fn drawDevices(g: *w.GpGraphics, f: Fonts, fv: FleetView, top: f32, W: f32) f32 {
     const p = ui.pal();
     var y = top + ui.s(14);
-    text(g, "내 기기", f.small_bold, p.sub, .{ .x = ui.s(16), .y = y, .w = ui.s(120), .h = ui.s(18) }, .near_middle);
-    if (fv.signedIn()) accountChip(g, f, fv.name, W - ui.s(16), y) else text(g, ui.look.account, f.tiny, p.sub, .{ .x = ui.s(140), .y = y, .w = W - ui.s(156), .h = ui.s(18) }, .far_middle);
+    text(g, ui.look.t("my_devices"), f.small_bold, p.sub, .{ .x = ui.s(16), .y = y, .w = ui.s(120), .h = ui.s(18) }, .near_middle);
+    if (fv.signedIn()) accountChip(g, f, fv.name, W - ui.s(16), y) else text(g, ui.look.t("account"), f.tiny, p.sub, .{ .x = ui.s(140), .y = y, .w = W - ui.s(156), .h = ui.s(18) }, .far_middle);
     y += ui.s(18 + 6);
     const x = ui.s(10);
     const cw = W - ui.s(20);
@@ -1011,7 +1021,8 @@ fn drawDevices(g: *w.GpGraphics, f: Fonts, fv: FleetView, top: f32, W: f32) f32 
         if (fv.others() == 0) {
             const r: w.RectF = .{ .x = x, .y = y, .w = cw, .h = ui.s(40) };
             fillRound(g, r, ui.s(10), p.card);
-            text(g, "다른 기기에서도 카사런처로 로그인하면 여기에 떠요", f.small, p.sub, .{ .x = r.x + ui.s(12), .y = r.y, .w = r.w - ui.s(24), .h = r.h }, .near_middle);
+            var empty_buf: [200]u8 = undefined;
+            text(g, ui.look.f(&empty_buf, "no_other_devices", &.{ui.look.t("name")}), f.small, p.sub, .{ .x = r.x + ui.s(12), .y = r.y, .w = r.w - ui.s(24), .h = r.h }, .near_middle);
             y += ui.s(40);
         } else {
             for (fv.devices, 0..) |d, i| {
@@ -1025,8 +1036,8 @@ fn drawDevices(g: *w.GpGraphics, f: Fonts, fv: FleetView, top: f32, W: f32) f32 
         const r: w.RectF = .{ .x = x, .y = y, .w = cw, .h = ui.s(46) };
         fillRound(g, r, ui.s(10), p.card);
         drawSpinner(g, .{ .x = r.x + ui.s(13), .y = r.y + ui.s(15), .w = ui.s(16), .h = ui.s(16) }, p.accent);
-        text(g, ui.look.copy.signing_in, f.body, p.text, .{ .x = r.x + ui.s(38), .y = r.y, .w = r.w - ui.s(120), .h = r.h }, .near_middle);
-        textButton(g, f, .{ .x = r.x + r.w - ui.s(10 + 64), .y = r.y + ui.s(10), .w = ui.s(64), .h = ui.s(26) }, "취소", .cancel_login);
+        text(g, ui.look.t("signing_in"), f.body, p.text, .{ .x = r.x + ui.s(38), .y = r.y, .w = r.w - ui.s(120), .h = r.h }, .near_middle);
+        textButton(g, f, .{ .x = r.x + r.w - ui.s(10 + 64), .y = r.y + ui.s(10), .w = ui.s(64), .h = ui.s(26) }, ui.look.t("cancel"), .cancel_login);
         y += ui.s(46);
     } else {
         const r: w.RectF = .{ .x = x, .y = y, .w = cw, .h = ui.s(signin_card_h) };
@@ -1034,12 +1045,12 @@ fn drawDevices(g: *w.GpGraphics, f: Fonts, fv: FleetView, top: f32, W: f32) f32 
         drawMarkTile(g, .{ .x = r.x + ui.s(12), .y = r.y + ui.s(12), .w = ui.s(30), .h = ui.s(30) });
         const tx = r.x + ui.s(53);
         const tw = r.w - ui.s(53 + 12);
-        text(g, ui.look.copy.signin_title, f.name, p.text, .{ .x = tx, .y = r.y + ui.s(11), .w = tw, .h = ui.s(19) }, .near);
-        textWrapped(g, ui.look.copy.signin_body, f.small, p.sub, .{ .x = tx, .y = r.y + ui.s(31), .w = tw, .h = ui.s(34) });
+        text(g, ui.look.t("signin_title"), f.name, p.text, .{ .x = tx, .y = r.y + ui.s(11), .w = tw, .h = ui.s(19) }, .near);
+        textWrapped(g, ui.look.t("signin_body"), f.small, p.sub, .{ .x = tx, .y = r.y + ui.s(31), .w = tw, .h = ui.s(34) });
         const by = r.y + ui.s(12 + 51 + 12);
         const dark_logo = if (ui.dark) ui.logos[2] else ui.logos[1];
-        providerButton(g, f, .{ .x = r.x + ui.s(12), .y = by, .w = r.w - ui.s(24), .h = ui.s(34) }, ui.look.copy.signin_google, ui.logos[0], .login_google);
-        providerButton(g, f, .{ .x = r.x + ui.s(12), .y = by + ui.s(40), .w = r.w - ui.s(24), .h = ui.s(34) }, ui.look.copy.signin_github, dark_logo, .login_github);
+        providerButton(g, f, .{ .x = r.x + ui.s(12), .y = by, .w = r.w - ui.s(24), .h = ui.s(34) }, ui.look.t("signin_google"), ui.logos[0], .login_google);
+        providerButton(g, f, .{ .x = r.x + ui.s(12), .y = by + ui.s(40), .w = r.w - ui.s(24), .h = ui.s(34) }, ui.look.t("signin_github"), dark_logo, .login_github);
         y += r.h;
     }
 
@@ -1088,13 +1099,13 @@ fn drawDeviceRow(g: *w.GpGraphics, f: Fonts, d: DeviceView, i: usize, r: w.RectF
 
     const pill: w.RectF = .{ .x = r.x + r.w - ui.s(10 + 64), .y = r.y + ui.s(16), .w = ui.s(64), .h = ui.s(26) };
     if (!d.online) {
-        text(g, "연결 안 됨", f.small, p.sub, pill, .far_middle);
+        text(g, ui.look.t("offline"), f.small, p.sub, pill, .far_middle);
     } else if (d.working() != null) {
         drawSpinner(g, .{ .x = pill.x + pill.w - ui.s(20), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.accent);
     } else if (d.updates() > 0) {
         const hover = isHover(.{ .device_install = i });
         fillRound(g, pill, ui.s(6), if (hover) p.accent_hover else p.accent);
-        text(g, "업데이트", f.pill, 0xFFFFFFFF, pill, .center);
+        text(g, ui.look.t("update"), f.pill, 0xFFFFFFFF, pill, .center);
         addHit(pill, .{ .device_install = i });
     } else if (hasInstalled(d)) {
         drawCheck(g, .{ .x = pill.x + pill.w - ui.s(18), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.good);
@@ -1108,10 +1119,10 @@ fn hasInstalled(d: DeviceView) bool {
 
 fn deviceSummary(d: DeviceView, buf: []u8, warn: *bool) []const u8 {
     for (d.apps) |a| if (std.mem.eql(u8, a.phase, "waiting_quit"))
-        return std.fmt.bufPrint(buf, "{s}을(를) 끄면 바꿔 넣어요", .{a.name}) catch "";
+        return ui.look.f(buf, "quit_app_to_swap", &.{localName(a)});
     for (d.apps) |a| if (std.mem.eql(u8, a.status, "failed") and a.message.len > 0) {
         warn.* = true;
-        return std.fmt.bufPrint(buf, "{s}: {s}", .{ a.name, a.message }) catch a.message;
+        return std.fmt.bufPrint(buf, "{s}: {s}", .{ localName(a), a.message }) catch a.message;
     };
     const n = d.updates();
     if (n > 0) {
@@ -1119,33 +1130,44 @@ fn deviceSummary(d: DeviceView, buf: []u8, warn: *bool) []const u8 {
         var len: usize = 0;
         for (d.apps) |a| if (a.waitsForUpdate()) {
             const sep: []const u8 = if (len > 0) ", " else "";
-            if (len + sep.len + a.name.len > names.len) break;
+            const nm = localName(a);
+            if (len + sep.len + nm.len > names.len) break;
             @memcpy(names[len..][0..sep.len], sep);
             len += sep.len;
-            @memcpy(names[len..][0..a.name.len], a.name);
-            len += a.name.len;
+            @memcpy(names[len..][0..nm.len], nm);
+            len += nm.len;
         };
+        var count_buf: [16]u8 = undefined;
+        const count = std.fmt.bufPrint(&count_buf, "{d}", .{n}) catch "";
         return if (d.online)
-            std.fmt.bufPrint(buf, "업데이트 {d}개 · {s}", .{ n, names[0..len] }) catch ""
+            ui.look.f(buf, "device_updates", &.{ count, names[0..len] })
         else
-            std.fmt.bufPrint(buf, "연결되면 업데이트해요 · {s}", .{names[0..len]}) catch "";
+            ui.look.f(buf, "device_updates_offline", &.{names[0..len]});
     }
-    if (!d.online) return "연결 안 됨";
-    return if (hasInstalled(d)) "모두 최신이에요" else "깔린 카사 앱이 없어요";
+    if (!d.online) return ui.look.t("offline");
+    return ui.look.t(if (hasInstalled(d)) "all_up_to_date" else "no_kasa_apps");
 }
 
 fn remotePhaseText(a: RemoteApp, buf: []u8) []const u8 {
+    var pct_buf: [80]u8 = undefined;
+    var num_buf: [8]u8 = undefined;
     const what: []const u8 = if (std.mem.eql(u8, a.phase, "queued"))
-        "차례를 기다리는 중"
+        ui.look.t("queued")
     else if (std.mem.eql(u8, a.phase, "verifying"))
-        "확인하는 중"
+        ui.look.t("verifying")
     else if (std.mem.eql(u8, a.phase, "installing"))
-        "바꿔 넣는 중"
+        ui.look.t("installing")
     else if (std.mem.eql(u8, a.phase, "downloading") and a.progress > 0)
-        return std.fmt.bufPrint(buf, "{s} 받는 중 {d}%", .{ a.name, @as(u32, @intFromFloat(a.progress * 100)) }) catch "받는 중"
+        ui.look.f(&pct_buf, "downloading_pct", &.{std.fmt.bufPrint(&num_buf, "{d}", .{@as(u32, @intFromFloat(a.progress * 100))}) catch ""})
     else
-        "받는 중";
-    return std.fmt.bufPrint(buf, "{s} {s}", .{ a.name, what }) catch what;
+        ui.look.t("downloading");
+    return ui.look.f(buf, "remote_phase", &.{ localName(a), what });
+}
+
+/// 다른 기기는 제 언어로 앱 이름을 올린다 — 이 화면의 말로 바꿔 보여 준다.
+fn localName(a: RemoteApp) []const u8 {
+    if (ui.state()) |st| for (st.apps) |mine| if (std.mem.eql(u8, mine.id, a.id)) return mine.name;
+    return a.name;
 }
 
 /// 맥은 노트북, Windows 는 모니터 — 선 몇 개로 그린다.
@@ -1200,48 +1222,55 @@ fn placeholderRow(g: *w.GpGraphics, r: w.RectF) void {
 }
 
 fn summary(st: ?StateView) []const u8 {
-    const v = st orelse return "앱을 확인하는 중";
+    const v = st orelse return ui.look.t("checking_apps");
     if (v.checking) {
         var seen = false;
         for (v.apps) |a| if (a.status != .checking) {
             seen = true;
         };
-        if (!seen) return "앱을 확인하는 중";
+        if (!seen) return ui.look.t("checking_apps");
     }
     const n = v.updates();
     const remote = v.remoteUpdates();
     const S = struct {
-        var buf: [64]u8 = undefined;
+        var buf: [96]u8 = undefined;
+        var a: [16]u8 = undefined;
+        var b: [16]u8 = undefined;
     };
-    if (n > 0 and remote > 0) return std.fmt.bufPrint(&S.buf, "업데이트 {d}개 · 다른 기기 {d}개", .{ n, remote }) catch "업데이트가 있어요";
-    if (remote > 0) return std.fmt.bufPrint(&S.buf, "다른 기기에 업데이트 {d}개가 있어요", .{remote}) catch "업데이트가 있어요";
-    if (n > 0) return std.fmt.bufPrint(&S.buf, "업데이트 {d}개가 있어요", .{n}) catch "업데이트가 있어요";
-    if (v.anyUnknown()) return "최신 판을 확인하지 못했어요";
-    for (v.apps) |a| if (a.installed != null) return "모두 최신이에요";
-    return "설치할 앱을 골라요";
+    const ns = std.fmt.bufPrint(&S.a, "{d}", .{n}) catch "";
+    const rs = std.fmt.bufPrint(&S.b, "{d}", .{remote}) catch "";
+    if (n > 0 and remote > 0) return ui.look.f(&S.buf, "summary_both", &.{ ns, rs });
+    if (remote > 0) return ui.look.f(&S.buf, "summary_remote", &.{rs});
+    if (n > 0) return ui.look.f(&S.buf, "summary_local", &.{ns});
+    if (v.anyUnknown()) return ui.look.t("summary_unknown");
+    for (v.apps) |a| if (a.installed != null) return ui.look.t("all_up_to_date");
+    return ui.look.t("summary_pick");
 }
 
 fn checkedText(st: ?StateView, buf: []u8) []const u8 {
     const v = st orelse return "";
-    if (v.checking) return "확인하는 중";
+    if (v.checking) return ui.look.t("checking");
     if (v.checked_at_ms <= 0) return "";
     const ago = @divTrunc(ui.nowMs() - v.checked_at_ms, 1000);
-    if (ago < 60) return "방금 확인했어요";
-    if (ago < 3600) return std.fmt.bufPrint(buf, "{d}분 전 확인", .{@divTrunc(ago, 60)}) catch "";
-    return std.fmt.bufPrint(buf, "{d}시간 전 확인", .{@divTrunc(ago, 3600)}) catch "";
+    if (ago < 60) return ui.look.t("checked_now");
+    var num: [16]u8 = undefined;
+    if (ago < 3600) return ui.look.f(buf, "checked_minutes", &.{std.fmt.bufPrint(&num, "{d}", .{@divTrunc(ago, 60)}) catch ""});
+    return ui.look.f(buf, "checked_hours", &.{std.fmt.bufPrint(&num, "{d}", .{@divTrunc(ago, 3600)}) catch ""});
 }
 
 fn phaseText(a: AppView, buf: []u8) []const u8 {
     return switch (a.phase) {
-        .queued => "차례를 기다리는 중",
-        .verifying => "확인하는 중",
-        .installing => "설치하는 중 · 관리자 승인을 눌러 주세요",
+        .queued => ui.look.t("queued"),
+        .verifying => ui.look.t("verifying"),
+        .installing => ui.look.t("installing_admin"),
         .downloading => if (a.progress) |p| blk: {
             var done_buf: [24]u8 = undefined;
             var total_buf: [24]u8 = undefined;
+            var pct_buf: [8]u8 = undefined;
             const done: u64 = @intFromFloat(@as(f64, @floatFromInt(a.size)) * p);
-            break :blk std.fmt.bufPrint(buf, "받는 중 {d}% · {s} / {s}", .{ @as(u32, @intFromFloat(p * 100)), sizeText(done, &done_buf), sizeText(a.size, &total_buf) }) catch "받는 중";
-        } else "받는 중",
+            const pct = std.fmt.bufPrint(&pct_buf, "{d}", .{@as(u32, @intFromFloat(p * 100))}) catch "";
+            break :blk ui.look.f(buf, "downloading_progress", &.{ pct, sizeText(done, &done_buf), sizeText(a.size, &total_buf) });
+        } else ui.look.t("downloading"),
         else => "",
     };
 }

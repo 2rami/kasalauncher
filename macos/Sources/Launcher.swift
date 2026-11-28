@@ -100,6 +100,7 @@ final class Launcher {
             "home": home,
             "cache_dir": env["KASALAUNCHER_CACHE_DIR"] ?? "\(home)/Library/Caches/KasaLauncher",
             "config_dir": env["KASALAUNCHER_CONFIG_DIR"] ?? "\(home)/Library/Application Support/KasaLauncher",
+            "lang": Brand.lang,
         ]
         if let dir = env["KASALAUNCHER_APPS_DIR"], !dir.isEmpty { options["apps_dir"] = dir }
         if let gateway = env["KASALAUNCHER_GATEWAY"], !gateway.isEmpty { options["gateway"] = gateway }
