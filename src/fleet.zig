@@ -42,6 +42,7 @@ const Session = struct {
 };
 
 const login_timeout_ms = 5 * 60 * 1000;
+const channels_every_ms = 30 * 60 * 1000;
 const heartbeat_ms = 60 * 1000;
 
 pub const Fleet = struct {
@@ -277,6 +278,9 @@ pub const Fleet = struct {
         hash: u64 = 0,
         at_ms: i64 = 0,
         epoch: ?u64 = null,
+        /// 창구 열쇠를 받은 로그인과 그 때. 로그인이 바뀌거나 30분이 지나면 다시 받는다.
+        channels_epoch: ?u64 = null,
+        channels_at_ms: i64 = 0,
     };
 
     fn reportOnce(f: *Fleet, client: *std.http.Client, sent: *Sent) !void {
@@ -305,7 +309,17 @@ pub const Fleet = struct {
             .json = "{}",
         }) catch |err| if (err == error.Canceled) return err;
         if (wanted_login) |provider| return f.login(arena, client, provider);
-        if (!signed_in) return;
+        if (!signed_in) {
+            if (sent.channels_epoch != null) {
+                _ = f.eng.setChannels(&.{});
+                sent.channels_epoch = null;
+            }
+            return;
+        }
+        const now_ms = Io.Timestamp.now(f.io, .awake).toMilliseconds();
+        if (sent.channels_epoch != epoch or now_ms - sent.channels_at_ms > channels_every_ms) {
+            if (try f.fetchChannels(arena, client, token, epoch)) sent.* = .{ .hash = sent.hash, .at_ms = sent.at_ms, .epoch = sent.epoch, .channels_epoch = epoch, .channels_at_ms = now_ms };
+        }
 
         for (outbox[0..out_n]) |o| {
             const body = if (o.app.len > 0)
@@ -348,6 +362,35 @@ pub const Fleet = struct {
             .unauthorized => f.signOutIf(epoch, "다시 로그인해 주세요"),
             else => {},
         }
+    }
+
+    /// 관문이 이 계정에 준 업데이트 창구를 엔진에 넘긴다. 다시 물어도 되는 실패면 거짓.
+    fn fetchChannels(f: *Fleet, arena: std.mem.Allocator, client: *std.http.Client, token: []const u8, epoch: u64) !bool {
+        const reply = relay.call(arena, client, .{ .url = try f.endpoint(arena, "/relay/launcher/channels"), .token = token }) catch |err| {
+            if (err == error.Canceled) return err;
+            return false;
+        };
+        switch (reply.status) {
+            .ok => {},
+            .unauthorized => {
+                f.signOutIf(epoch, "다시 로그인해 주세요");
+                return false;
+            },
+            // 창구 길을 모르는 옛 관문 — 창구 앱만 잠근 채로 둔다.
+            .not_found => return true,
+            else => return false,
+        }
+        const Grant = struct { url: []const u8, token: []const u8 };
+        const Body = struct { channels: std.json.ArrayHashMap(Grant) = .{} };
+        const body = std.json.parseFromSliceLeaky(Body, arena, reply.body, .{ .ignore_unknown_fields = true }) catch return false;
+        var list: std.ArrayList(engine.ChannelGrant) = .empty;
+        var it = body.channels.map.iterator();
+        while (it.next()) |entry| {
+            if (!std.mem.startsWith(u8, entry.value_ptr.url, "https://")) continue;
+            try list.append(arena, .{ .name = entry.key_ptr.*, .url = std.mem.trimEnd(u8, entry.value_ptr.url, "/"), .token = entry.value_ptr.token });
+        }
+        _ = f.eng.setChannels(list.items);
+        return true;
     }
 
     fn setMessage(f: *Fleet, epoch: u64, text: []const u8) void {
@@ -596,7 +639,7 @@ pub const Fleet = struct {
         var raw: [16]u8 = undefined;
         try f.io.randomSecure(&raw);
         f.machine_id = std.fmt.bytesToHex(raw, .lower);
-        try writePrivate(f.io, p, &f.machine_id);
+        try platform.writePrivate(f.io, p, &f.machine_id);
     }
 
     fn loadSession(f: *Fleet) void {
@@ -615,7 +658,7 @@ pub const Fleet = struct {
     fn saveSession(f: *Fleet, arena: std.mem.Allocator, s: Session) !void {
         var buf: [1024]u8 = undefined;
         const p = try f.filePath(&buf, "account.json");
-        try writePrivate(f.io, p, try std.json.Stringify.valueAlloc(arena, s, .{}));
+        try platform.writePrivate(f.io, p, try std.json.Stringify.valueAlloc(arena, s, .{}));
     }
 
     fn removeSession(f: *Fleet) void {
@@ -624,22 +667,6 @@ pub const Fleet = struct {
         Io.Dir.cwd().deleteFile(f.io, p) catch {};
     }
 };
-
-/// 임시 파일에 쓰고 이름을 바꾼다. 맥은 0600 — 토큰이 든 파일을 다른 사용자가 못 읽게.
-fn writePrivate(io: Io, p: []const u8, data: []const u8) !void {
-    var tmp_buf: [1100]u8 = undefined;
-    const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{p});
-    const permissions: Io.File.Permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600);
-    const file = try Io.Dir.cwd().createFile(io, tmp, .{ .permissions = permissions });
-    {
-        defer file.close(io);
-        var wbuf: [1024]u8 = undefined;
-        var w = file.writer(io, &wbuf);
-        try w.interface.writeAll(data);
-        try w.interface.flush();
-    }
-    try Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), p, io);
-}
 
 fn isHex(s: []const u8) bool {
     for (s) |c| if (!std.ascii.isHex(c)) return false;

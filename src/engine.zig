@@ -7,9 +7,11 @@ const github = @import("github.zig");
 const download = @import("download.zig");
 const platform = @import("platform.zig");
 const fleet = @import("fleet.zig");
+const channel = @import("channel.zig");
+const builtin = @import("builtin");
 
-/// `unknown` 은 최신 판을 아직 한 번도 못 읽은 것, `failed` 는 설치가 실패한 것이다.
-pub const Status = enum { checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed };
+/// `unknown` 은 최신 판을 아직 한 번도 못 읽은 것, `failed` 는 설치가 실패한 것, `locked` 는 창구 앱인데 이 계정이 창구 열쇠를 못 받은 것이다.
+pub const Status = enum { checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed, locked };
 pub const Phase = enum { idle, queued, waiting_quit, downloading, verifying, installing };
 
 pub fn Text(comptime n: usize) type {
@@ -58,6 +60,10 @@ pub const Engine = struct {
     dirs: []const []const u8,
     default_dest: []const u8,
     cache_dir: []const u8,
+    home: []const u8,
+    /// 관문이 이 계정에 준 업데이트 창구(`fleet.zig` 가 채운다).
+    channels: [4]ChannelSlot = undefined,
+    channel_count: usize = 0,
 
     mutex: Io.Mutex = .init,
     checking: bool = false,
@@ -83,6 +89,7 @@ pub const Engine = struct {
             .dirs = &.{},
             .default_dest = "",
             .cache_dir = "",
+            .home = "",
         };
         errdefer e.arena.deinit();
         const a = e.arena.allocator();
@@ -90,10 +97,14 @@ pub const Engine = struct {
         e.apps = try a.alloc(AppState, e.cat.apps.len);
         for (e.apps) |*s| s.* = .{};
         e.cache_dir = try a.dupe(u8, options.cache_dir);
+        e.home = try a.dupe(u8, options.home);
         if (options.apps_dir) |d| {
             const dir = try a.dupe(u8, d);
             e.dirs = try a.dupe([]const u8, &.{dir});
             e.default_dest = dir;
+        } else if (builtin.os.tag == .windows) {
+            // Windows 는 설치 목록과 카탈로그의 폴더로 찾는다 — 격리 폴더가 없을 때 `dirs` 는 비어 있어야 한다.
+            e.dirs = &.{};
         } else {
             const user_apps = try std.fmt.allocPrint(a, "{s}/Applications", .{options.home});
             e.dirs = try a.dupe([]const u8, &.{ user_apps, "/Applications" });
@@ -112,6 +123,40 @@ pub const Engine = struct {
         if (e.worker) |*w| w.await(e.io);
         e.arena.deinit();
         e.gpa.destroy(e);
+    }
+
+    /// 관문이 준 창구로 바꾼다. 바뀌었으면 참 — 다시 확인할 때다.
+    pub fn setChannels(e: *Engine, list: []const ChannelGrant) bool {
+        e.mutex.lockUncancelable(e.io);
+        defer e.mutex.unlock(e.io);
+        var next: [4]ChannelSlot = undefined;
+        var n: usize = 0;
+        for (list) |g| {
+            if (n == next.len) break;
+            next[n] = .{};
+            next[n].name.set(g.name);
+            next[n].url.set(g.url);
+            next[n].token.set(g.token);
+            n += 1;
+        }
+        var same = n == e.channel_count;
+        if (same) for (next[0..n], e.channels[0..n]) |x, y| {
+            if (!std.mem.eql(u8, x.name.get(), y.name.get()) or !std.mem.eql(u8, x.url.get(), y.url.get()) or !std.mem.eql(u8, x.token.get(), y.token.get())) same = false;
+        };
+        e.channels = next;
+        e.channel_count = n;
+        if (!same) e.refresh_wanted = true;
+        return !same;
+    }
+
+    /// 창구 열쇠를 잠금 밖에서 쓰도록 `arena` 에 복사해 준다.
+    fn channelCreds(e: *Engine, arena: std.mem.Allocator, name: []const u8) ?channel.Creds {
+        e.mutex.lockUncancelable(e.io);
+        defer e.mutex.unlock(e.io);
+        for (e.channels[0..e.channel_count]) |c| if (std.mem.eql(u8, c.name.get(), name)) {
+            return .{ .url = arena.dupe(u8, c.url.get()) catch return null, .token = arena.dupe(u8, c.token.get()) catch return null };
+        };
+        return null;
     }
 
     pub fn requestRefresh(e: *Engine) void {
@@ -197,8 +242,16 @@ pub const Engine = struct {
             const installed = if (s) |sp| platform.findInstalled(arena, e.io, e.dirs, sp) else null;
             var latest: ?github.Latest = null;
             var failure: ?anyerror = null;
+            var locked = false;
             if (s) |sp| {
-                if (github.fetchReleases(arena, &client, app.repo, e.cache_dir)) |got| {
+                if (app.channel) |name| {
+                    if (e.channelCreds(arena, name)) |creds| {
+                        latest = channel.fetchLatest(arena, &client, creds, sp.asset) catch |err| blk: {
+                            failure = err;
+                            break :blk null;
+                        };
+                    } else locked = true;
+                } else if (github.fetchReleases(arena, &client, app.repo, e.cache_dir)) |got| {
                     latest = github.pickLatest(got.releases, app, sp.asset);
                     if (got.stale) failure = error.RateLimited;
                 } else |err| failure = err;
@@ -223,6 +276,8 @@ pub const Engine = struct {
             }
             st.status = if (s == null)
                 .unsupported
+            else if (locked)
+                .locked
             else if (failure != null and st.latest.len == 0)
                 .unknown
             else if (st.latest.len == 0)
@@ -234,7 +289,8 @@ pub const Engine = struct {
             else
                 .up_to_date;
             st.message.set("");
-            if (failure) |err| e.last_error.set(describe(err));
+            // 창구 앱의 실패는 그 줄에만 — GitHub 한도 같은 판 전체 알림과 섞지 않는다.
+            if (failure) |err| if (app.channel != null) st.message.set(describe(err)) else e.last_error.set(describe(err));
         }
 
         e.mutex.lockUncancelable(e.io);
@@ -249,21 +305,32 @@ pub const Engine = struct {
         const arena = arena_state.allocator();
         const app = e.cat.apps[i];
         const sp = platform.spec(app) orelse return e.finish(i, error.UnsupportedPlatform);
+        const creds: ?channel.Creds = if (app.channel) |name| e.channelCreds(arena, name) orelse return e.finish(i, error.ChannelDenied) else null;
 
         e.mutex.lockUncancelable(e.io);
         const st = &e.apps[i];
         const url = arena.dupe(u8, st.asset_url.get()) catch return e.finishLocked(i, error.OutOfMemory);
         const asset_name = arena.dupe(u8, st.asset_name.get()) catch return e.finishLocked(i, error.OutOfMemory);
-        const dest_dir = arena.dupe(u8, if (st.installed_dir.len > 0) st.installed_dir.get() else e.default_dest) catch return e.finishLocked(i, error.OutOfMemory);
+        const installed_dir = arena.dupe(u8, st.installed_dir.get()) catch return e.finishLocked(i, error.OutOfMemory);
         const digest = st.digest orelse return e.finishLocked(i, error.MissingChecksum);
         st.phase = .downloading;
         e.mutex.unlock(e.io);
+        const dest_dir = if (installed_dir.len > 0) installed_dir else platform.freshDest(arena, e.dirs, sp, e.default_dest) catch |err| return e.finish(i, err);
+
+        // 스스로 업데이트하는 앱이 돌고 있으면 바꿔 끼우지 않고 깨우기만 한다 — 앱의 바꿔 끼우기 도우미와 둘이 같은 폴더를 다투지 않게.
+        if (creds != null and installed_dir.len > 0 and platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
+            if (platform.hasUpdateConfig(e.io, e.home, sp)) {
+                platform.askSelfUpdate(e.gpa, e.io, e.home, dest_dir, sp) catch |err| return e.finish(i, err);
+                return e.note(i, "쓰지 않을 때 스스로 바꿔 넣어요");
+            }
+            platform.ensureUpdateConfig(e.gpa, e.io, e.home, sp, creds.?.url, creds.?.token) catch {};
+        }
 
         const work_dir = std.fmt.allocPrint(arena, "{s}/work/{s}", .{ e.cache_dir, app.id }) catch return e.finish(i, error.OutOfMemory);
         const downloads = std.fmt.allocPrint(arena, "{s}/downloads", .{e.cache_dir}) catch return e.finish(i, error.OutOfMemory);
         Io.Dir.cwd().createDirPath(e.io, downloads) catch |err| return e.finish(i, err);
         const package = std.fmt.allocPrint(arena, "{s}/{s}", .{ downloads, asset_name }) catch return e.finish(i, error.OutOfMemory);
-        download.fetchVerified(e.gpa, e.io, url, package, digest, &st.progress) catch |err| return e.finish(i, err);
+        download.fetchVerified(e.gpa, e.io, url, if (creds) |c| c.token else null, package, digest, &st.progress) catch |err| return e.finish(i, err);
 
         if (platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
             e.mutex.lockUncancelable(e.io);
@@ -273,7 +340,8 @@ pub const Engine = struct {
             return;
         }
         e.setPhase(i, .installing);
-        platform.install(e.gpa, e.io, package, sp, dest_dir, work_dir) catch |err| return e.finish(i, err);
+        platform.install(e.gpa, e.io, sp, .{ .package = package, .dest_dir = dest_dir, .work_dir = work_dir, .home = e.home }) catch |err| return e.finish(i, err);
+        if (creds) |c| platform.ensureUpdateConfig(e.gpa, e.io, e.home, sp, c.url, c.token) catch {};
         e.finish(i, null);
         e.requestRefresh();
     }
@@ -301,6 +369,14 @@ pub const Engine = struct {
         e.mutex.lockUncancelable(e.io);
         defer e.mutex.unlock(e.io);
         e.apps[i].phase = phase;
+    }
+
+    /// 판은 그대로 두고 한 줄 알림만 남기고 끝낸다.
+    fn note(e: *Engine, i: usize, text: []const u8) void {
+        e.mutex.lockUncancelable(e.io);
+        defer e.mutex.unlock(e.io);
+        e.apps[i].phase = .idle;
+        e.apps[i].message.set(text);
     }
 
     fn finish(e: *Engine, i: usize, err: ?anyerror) void {
@@ -412,6 +488,18 @@ pub const Engine = struct {
     }
 };
 
+const ChannelSlot = struct {
+    name: Text(40) = .{},
+    url: Text(256) = .{},
+    token: Text(256) = .{},
+};
+
+pub const ChannelGrant = struct {
+    name: []const u8,
+    url: []const u8,
+    token: []const u8,
+};
+
 const FleetView = struct {
     f: ?*fleet.Fleet,
 
@@ -434,6 +522,13 @@ pub fn describe(err: anyerror) []const u8 {
         error.CommandFailed => "설치 도구가 실패했어요",
         error.ElevationDeclined => "관리자 승인이 없어 설치하지 않았어요",
         error.InstallerBusy => "다른 설치가 진행 중이에요. 끝나면 다시 해요",
+        error.ChannelDenied => "이 계정은 이 앱의 창구를 받지 않아요",
+        error.NotPublished => "아직 올라온 판이 없어요",
+        error.BadManifest => "창구가 알려 준 판이 이상해 받지 않았어요",
+        error.UnpackFailed => "받은 묶음을 풀지 못했어요",
+        error.BuildRecordMissing, error.WrongPlatform => "묶음의 빌드 기록이 맞지 않아 설치하지 않았어요",
+        error.TestBuild => "시험용 판이라 설치하지 않았어요",
+        error.NoInstallFolder => "설치할 폴더를 정하지 못했어요",
         else => "연결하지 못했어요",
     };
 }

@@ -1,8 +1,12 @@
-//! Windows — 설치 목록(Uninstall 키)에서 판 읽기, 실행 파일 이름으로 돌고 있나 보기, MSI 설치.
-//! 카사 앱의 MSI 는 컴퓨터 전체 설치라 msiexec 를 관리자 승인(UAC)으로 띄운다.
+//! Windows — 설치 목록(Uninstall 키)에서 판 읽기, 실행 파일 이름으로 돌고 있나 보기, MSI·zip 설치.
+//! 카사 앱의 MSI 는 컴퓨터 전체 설치라 msiexec 를 관리자 승인(UAC)으로 띄운다. zip 앱(카사브라우저)은 사용자 폴더에 풀어
+//! `BUILD.json` 이 적은 파일마다 SHA-256 을 맞춰 본 뒤 폴더째 바꿔 넣는다 — 그 묶음엔 코드 서명이 없어 이것이 마지막 문이다.
 const std = @import("std");
 const Io = std.Io;
 const catalog = @import("catalog.zig");
+const channel = @import("channel.zig");
+const platform = @import("platform.zig");
+const download = @import("download.zig");
 
 const HKEY = *opaque {};
 const HANDLE = *anyopaque;
@@ -67,9 +71,60 @@ pub const Installed = struct {
 
 const uninstall_key = std.unicode.utf8ToUtf16LeStringLiteral("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
 
+pub fn findInstalled(arena: std.mem.Allocator, io: Io, dirs: []const []const u8, s: platform.Spec) ?Installed {
+    if (s.package == .zip) return findZipInstall(arena, io, dirs, s);
+    return findRegistered(arena, io, s.name);
+}
+
+/// zip 앱은 설치 목록에 없다 — 깔릴 만한 폴더의 `BUILD.json` 에서 커밋 시각을 읽는다. `dirs` 가 있으면(시험 격리) 그 안만 본다.
+fn findZipInstall(arena: std.mem.Allocator, io: Io, dirs: []const []const u8, s: platform.Spec) ?Installed {
+    const candidates = zipFolders(arena, dirs, s) catch return null;
+    for (candidates) |folder| {
+        const build_path = std.fmt.allocPrint(arena, "{s}\\BUILD.json", .{folder}) catch return null;
+        const text = Io.Dir.cwd().readFileAlloc(io, build_path, arena, .limited(1024 * 1024)) catch continue;
+        const b = std.json.parseFromSliceLeaky(Build, arena, withoutBom(text), .{ .ignore_unknown_fields = true }) catch continue;
+        const version = channel.commitVersion(arena, b.source_time) catch continue;
+        return .{ .dir = folder, .version = version };
+    }
+    return null;
+}
+
+fn zipFolders(arena: std.mem.Allocator, dirs: []const []const u8, s: platform.Spec) ![]const []const u8 {
+    if (dirs.len > 0) return arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "{s}\\{s}", .{ dirs[0], s.name })});
+    var out: std.ArrayList([]const u8) = .empty;
+    for (s.folders) |f| if (expandEnv(arena, f)) |x| try out.append(arena, x) else |_| {};
+    return out.items;
+}
+
+/// 새로 깔 자리 — 시험 격리 폴더가 있으면 그 안, 없으면 카탈로그의 첫 폴더.
+pub fn freshDest(arena: std.mem.Allocator, dirs: []const []const u8, s: platform.Spec) ![]const u8 {
+    const folders = try zipFolders(arena, dirs, s);
+    if (folders.len == 0) return error.NoInstallFolder;
+    return folders[0];
+}
+
+/// `%NAME%` 를 그 환경 변수로 바꾼다. 없는 변수면 실패 — 엉뚱한 상대 경로에 깔지 않게.
+fn expandEnv(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (text[i] == '%') if (std.mem.indexOfScalarPos(u8, text, i + 1, '%')) |end| {
+            const name16 = try std.unicode.utf8ToUtf16LeAllocZ(arena, text[i + 1 .. end]);
+            var buf: [512]u16 = undefined;
+            const n = GetEnvironmentVariableW(name16, &buf, buf.len);
+            if (n == 0 or n >= buf.len) return error.MissingVariable;
+            try out.appendSlice(arena, try std.unicode.utf16LeToUtf8Alloc(arena, buf[0..n]));
+            i = end + 1;
+            continue;
+        };
+        try out.append(arena, text[i]);
+        i += 1;
+    }
+    return out.items;
+}
+
 /// 같은 이름이 여럿 있으면(옛 설치가 남은 경우) 가장 높은 판을 쓴다.
-pub fn findInstalled(arena: std.mem.Allocator, io: Io, dirs: []const []const u8, display_name: []const u8) ?Installed {
-    _ = dirs;
+fn findRegistered(arena: std.mem.Allocator, io: Io, display_name: []const u8) ?Installed {
     var best: ?Installed = null;
     const roots = [_]struct { root: HKEY, sam: u32 }{
         .{ .root = HKEY_CURRENT_USER, .sam = KEY_READ },
@@ -139,11 +194,18 @@ fn readString(arena: std.mem.Allocator, key: HKEY, sub: [*:0]const u16, comptime
     return std.unicode.utf16LeToUtf8Alloc(arena, text) catch null;
 }
 
-/// 실행 파일 이름으로 본다 — MSI 는 쓰는 중인 파일을 못 바꿔 재부팅을 요구한다.
-pub fn isRunning(gpa: std.mem.Allocator, io: Io, exe: []const u8) bool {
+extern "kernel32" fn OpenProcess(access: u32, inherit: i32, pid: u32) callconv(.winapi) ?HANDLE;
+extern "kernel32" fn QueryFullProcessImageNameW(process: HANDLE, flags: u32, name: [*]u16, size: *u32) callconv(.winapi) i32;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+/// 실행 파일 이름으로 본다 — MSI 는 쓰는 중인 파일을 못 바꿔 재부팅을 요구한다. `within` 이 있으면 그 폴더에서 도는 것만 센다
+/// (zip 앱은 여러 폴더에 깔릴 수 있어, 다른 자리의 같은 앱 때문에 이 자리 설치를 미루지 않게).
+pub fn isRunning(gpa: std.mem.Allocator, io: Io, exe: []const u8, within: ?[]const u8) bool {
     _ = io;
     const want = std.unicode.utf8ToUtf16LeAlloc(gpa, exe) catch return false;
     defer gpa.free(want);
+    const folder: ?[]u16 = if (within) |w| std.unicode.utf8ToUtf16LeAlloc(gpa, std.mem.trimEnd(u8, w, "\\")) catch return false else null;
+    defer if (folder) |x| gpa.free(x);
     const snap = CreateToolhelp32Snapshot(0x2, 0);
     if (@intFromPtr(snap) == std.math.maxInt(usize)) return false;
     defer _ = CloseHandle(snap);
@@ -152,9 +214,21 @@ pub fn isRunning(gpa: std.mem.Allocator, io: Io, exe: []const u8) bool {
     var ok = Process32FirstW(snap, &entry);
     while (ok != 0) : (ok = Process32NextW(snap, &entry)) {
         const name = std.mem.sliceTo(&entry.szExeFile, 0);
-        if (eqlIgnoreCaseUtf16(name, want)) return true;
+        if (!eqlIgnoreCaseUtf16(name, want)) continue;
+        const dir = folder orelse return true;
+        if (runsFrom(entry.th32ProcessID, dir)) return true;
     }
     return false;
+}
+
+fn runsFrom(pid: u32, dir: []const u16) bool {
+    const process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) orelse return false;
+    defer _ = CloseHandle(process);
+    var buf: [1024]u16 = undefined;
+    var len: u32 = buf.len;
+    if (QueryFullProcessImageNameW(process, 0, &buf, &len) == 0) return false;
+    const path = buf[0..len];
+    return path.len > dir.len and path[dir.len] == '\\' and eqlIgnoreCaseUtf16(path[0..dir.len], dir);
 }
 
 fn eqlIgnoreCaseUtf16(a: []const u16, b: []const u16) bool {
@@ -189,9 +263,125 @@ pub fn deviceName(arena: std.mem.Allocator, io: Io) []const u8 {
     return std.unicode.utf16LeToUtf8Alloc(arena, buf[0..len]) catch "Windows";
 }
 
+pub fn install(gpa: std.mem.Allocator, io: Io, s: platform.Spec, t: platform.Target) !void {
+    return switch (s.package) {
+        .zip => installZip(gpa, io, t.package, t.dest_dir),
+        else => installMsi(gpa, t.package),
+    };
+}
+
+pub fn updateConfigPath(buf: []u8, home: []const u8, s: platform.Spec) ![]const u8 {
+    _ = home;
+    var env: [512]u16 = undefined;
+    const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("APPDATA"), &env, env.len);
+    if (n == 0 or n >= env.len) return error.NoAppData;
+    var app_data: [1024]u8 = undefined;
+    const len = std.unicode.utf16LeToUtf8(&app_data, env[0..n]) catch return error.NoAppData;
+    return std.fmt.bufPrint(buf, "{s}\\{s}\\update.json", .{ app_data[0..len], s.data_dir orelse return error.NoDataDir });
+}
+
+pub fn askSelfUpdate(gpa: std.mem.Allocator, io: Io, home: []const u8, dir: []const u8, s: platform.Spec) !void {
+    _ = home;
+    const path = try std.fmt.allocPrint(gpa, "{s}\\{s}", .{ dir, s.cli orelse return error.NoCli });
+    defer gpa.free(path);
+    const result = try std.process.run(gpa, io, .{ .argv = &.{ path, "command", "{\"name\":\"update.check\"}" } });
+    defer gpa.free(result.stdout);
+    defer gpa.free(result.stderr);
+    if (!result.term.success()) return error.CommandFailed;
+}
+
+/// zip 을 `<dest>.next` 에 풀고 `BUILD.json` 을 맞춘 뒤 `<dest>` ↔ `<dest>.previous` 로 바꿔 넣는다(카사브라우저
+/// `install-osr-windows.ps1` 과 같은 검사·같은 자리). 등록 기록 `registration-before` 는 기기의 것이라 새 판으로 옮긴다.
+fn installZip(gpa: std.mem.Allocator, io: Io, zip: []const u8, dest_in: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const dest = std.mem.trimEnd(u8, dest_in, "\\");
+    if (dest.len < 4) return error.InvalidPath;
+    const parent = std.fs.path.dirnameWindows(dest) orelse return error.InvalidPath;
+    const leaf = std.fs.path.basenameWindows(dest);
+    try Io.Dir.cwd().createDirPath(io, parent);
+    var parent_dir = try Io.Dir.openDirAbsolute(io, parent, .{});
+    defer parent_dir.close(io);
+
+    const next_leaf = try std.fmt.allocPrint(arena, "{s}.next", .{leaf});
+    const previous_leaf = try std.fmt.allocPrint(arena, "{s}.previous", .{leaf});
+    const next = try std.fmt.allocPrint(arena, "{s}\\{s}", .{ parent, next_leaf });
+    try parent_dir.deleteTree(io, next_leaf);
+    try parent_dir.createDirPath(io, next_leaf);
+    const tar = try std.process.run(arena, io, .{ .argv = &.{ "C:\\Windows\\System32\\tar.exe", "-xf", zip, "-C", next } });
+    if (!tar.term.success()) return error.UnpackFailed;
+    try verifyBuild(arena, io, next);
+
+    const record = "registration-before";
+    const in_dest = try std.fmt.allocPrint(arena, "{s}\\{s}\\state.json", .{ dest, record });
+    const in_previous = try std.fmt.allocPrint(arena, "{s}\\{s}\\{s}\\state.json", .{ parent, previous_leaf, record });
+    const record_in_dest = if (Io.Dir.accessAbsolute(io, in_dest, .{})) |_| true else |_| false;
+    if (!record_in_dest) if (Io.Dir.accessAbsolute(io, in_previous, .{})) |_| {
+        try renameRetry(io, try std.fmt.allocPrint(arena, "{s}\\{s}\\{s}", .{ parent, previous_leaf, record }), try std.fmt.allocPrint(arena, "{s}\\{s}", .{ next, record }));
+    } else |_| {};
+
+    const had_old = if (Io.Dir.accessAbsolute(io, dest, .{})) |_| true else |_| false;
+    if (had_old) {
+        try parent_dir.deleteTree(io, previous_leaf);
+        try renameRetry(io, dest, try std.fmt.allocPrint(arena, "{s}\\{s}", .{ parent, previous_leaf }));
+    }
+    renameRetry(io, next, dest) catch |err| {
+        if (had_old) renameRetry(io, try std.fmt.allocPrint(arena, "{s}\\{s}", .{ parent, previous_leaf }), dest) catch {};
+        return err;
+    };
+    if (record_in_dest) renameRetry(io, try std.fmt.allocPrint(arena, "{s}\\{s}\\{s}", .{ parent, previous_leaf, record }), try std.fmt.allocPrint(arena, "{s}\\{s}", .{ dest, record })) catch {};
+}
+
+/// 막 푼 파일은 백신·색인이 잠깐 쥐고 있어 이름 바꾸기가 실패할 수 있다 — 조금씩 기다리며 다시 한다.
+fn renameRetry(io: Io, from: []const u8, to: []const u8) !void {
+    var attempt: usize = 0;
+    while (true) : (attempt += 1) {
+        Io.Dir.renameAbsolute(from, to, io) catch |err| {
+            if (attempt >= 10) return err;
+            io.sleep(.fromMilliseconds(300), .awake) catch return err;
+            continue;
+        };
+        return;
+    }
+}
+
+/// Windows PowerShell 5.1 이 쓴 JSON 은 앞에 UTF-8 BOM 이 붙는다 — Zig JSON 은 그 세 바이트에서 멈춘다.
+fn withoutBom(text: []const u8) []const u8 {
+    return if (std.mem.startsWith(u8, text, "\xEF\xBB\xBF")) text[3..] else text;
+}
+
+const Build = struct {
+    source_time: []const u8 = "",
+    os: []const u8 = "",
+    arch: []const u8 = "",
+    go_tags: ?[]const u8 = null,
+    files: std.json.ArrayHashMap([]const u8) = .{},
+};
+
+/// 묶음은 만든 그대로만 깐다 — `BUILD.json` 이 적은 파일마다 SHA-256 이 맞아야 하고, 시험용(e2e) 판은 받지 않는다.
+fn verifyBuild(arena: std.mem.Allocator, io: Io, folder: []const u8) !void {
+    const text = Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}\\BUILD.json", .{folder}), arena, .limited(4 * 1024 * 1024)) catch return error.BuildRecordMissing;
+    const b = std.json.parseFromSliceLeaky(Build, arena, withoutBom(text), .{ .ignore_unknown_fields = true }) catch return error.BuildRecordMissing;
+    if (!std.mem.eql(u8, b.os, "windows") or !std.mem.eql(u8, b.arch, "amd64")) return error.WrongPlatform;
+    if (b.go_tags) |tags| {
+        var it = std.mem.splitScalar(u8, tags, ',');
+        while (it.next()) |tag| if (std.mem.eql(u8, std.mem.trim(u8, tag, " "), "e2e")) return error.TestBuild;
+    }
+    if (b.files.map.count() == 0) return error.BuildRecordMissing;
+    var it = b.files.map.iterator();
+    while (it.next()) |entry| {
+        const name = entry.key_ptr.*;
+        if (name.len == 0 or std.mem.indexOf(u8, name, "..") != null or std.mem.indexOfScalar(u8, name, ':') != null or name[0] == '\\' or name[0] == '/') return error.ChecksumMismatch;
+        const path = try std.fmt.allocPrint(arena, "{s}\\{s}", .{ folder, name });
+        const got = try download.fileSha256(io, path);
+        const hex = std.fmt.bytesToHex(got, .lower);
+        if (!std.ascii.eqlIgnoreCase(&hex, entry.value_ptr.*)) return error.ChecksumMismatch;
+    }
+}
+
 /// 관리자 승인으로 `msiexec /i … /qn /norestart` 를 띄우고 끝날 때까지 기다린다.
-pub fn install(gpa: std.mem.Allocator, io: Io, msi: []const u8) !void {
-    _ = io;
+fn installMsi(gpa: std.mem.Allocator, msi: []const u8) !void {
     if (std.mem.indexOfScalar(u8, msi, '"') != null) return error.InvalidPath;
     const params = try std.fmt.allocPrint(gpa, "/i \"{s}\" /qn /norestart", .{msi});
     defer gpa.free(params);

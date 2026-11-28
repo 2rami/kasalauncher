@@ -8,8 +8,16 @@
       "repo": "2rami/kasaterm",
       "tag_prefix": "v",
       "prerelease": true,
-      "macos": { "asset": "kasaterm-v*.dmg", "bundle": "kasaterm.app", "team": "L366799VND" },
-      "windows": { "asset": "kasaterm-v*-windows-x86_64.msi", "display_name": "kasaterm", "exe": "bin\\kasaterm.exe" }
+      "macos": {
+        "asset": "kasaterm-v*.dmg",
+        "bundle": "kasaterm.app",
+        "team": "L366799VND"
+      },
+      "windows": {
+        "asset": "kasaterm-v*-windows-x86_64.msi",
+        "display_name": "kasaterm",
+        "exe": "bin\\kasaterm.exe"
+      }
     },
     {
       "id": "kasadesk",
@@ -18,8 +26,16 @@
       "repo": "2rami/kasadesk",
       "tag_prefix": "v",
       "prerelease": false,
-      "macos": { "asset": "KasaDesk-*-macos-arm64.dmg", "bundle": "KasaDesk.app", "team": "L366799VND" },
-      "windows": { "asset": "KasaDesk-*-windows-x86_64.msi", "display_name": "KasaDesk", "exe": "kasadesk.exe" }
+      "macos": {
+        "asset": "KasaDesk-*-macos-arm64.dmg",
+        "bundle": "KasaDesk.app",
+        "team": "L366799VND"
+      },
+      "windows": {
+        "asset": "KasaDesk-*-windows-x86_64.msi",
+        "display_name": "KasaDesk",
+        "exe": "kasadesk.exe"
+      }
     },
     {
       "id": "kasalite",
@@ -28,8 +44,43 @@
       "repo": "2rami/kasalite",
       "tag_prefix": "lite-v",
       "prerelease": false,
-      "macos": { "asset": "KasaLite-*-macos-arm64.dmg", "bundle": "KasaLite.app" },
-      "windows": { "asset": "KasaLite-*-windows-x86_64.msi", "display_name": "KasaLite", "exe": "bin\\kasaterm-lite.exe" }
+      "macos": {
+        "asset": "KasaLite-*-macos-arm64.dmg",
+        "bundle": "KasaLite.app"
+      },
+      "windows": {
+        "asset": "KasaLite-*-windows-x86_64.msi",
+        "display_name": "KasaLite",
+        "exe": "bin\\kasaterm-lite.exe"
+      }
+    },
+    {
+      "id": "kasa-browser",
+      "name": "카사브라우저",
+      "tagline": "에이전트와 같이 쓰는 브라우저",
+      "channel": "kasa-browser",
+      "macos": {
+        "asset": "darwin-arm64",
+        "bundle": "Kasa Browser OSR.app",
+        "team": "L366799VND",
+        "package": "zip",
+        "go_executable": "kasabrowser-osr",
+        "cli": "kb",
+        "cli_dir": ".local/share/kasa-browser-osr",
+        "data_dir": "Library/Application Support/Kasa Browser OSR"
+      },
+      "windows": {
+        "asset": "windows-amd64",
+        "display_name": "Kasa Browser",
+        "exe": "kasabrowser-osr.exe",
+        "package": "zip",
+        "folders": [
+          "%LOCALAPPDATA%\\Programs\\Kasa Browser",
+          "C:\\kasaos-glass\\browser\\app"
+        ],
+        "cli": "kb.exe",
+        "data_dir": "Kasa Browser OSR"
+      }
     },
     {
       "id": "kasa-studio",
@@ -38,8 +89,15 @@
       "repo": "2rami/kasa-studio",
       "tag_prefix": "v",
       "prerelease": false,
-      "macos": { "asset": "KasaStudio-*-macos-arm64.dmg", "bundle": "Kasa Studio.app" },
-      "windows": { "asset": "KasaStudio-*-windows-x86_64.msi", "display_name": "Kasa Studio", "exe": "KasaStudio.exe" }
+      "macos": {
+        "asset": "KasaStudio-*-macos-arm64.dmg",
+        "bundle": "Kasa Studio.app"
+      },
+      "windows": {
+        "asset": "KasaStudio-*-windows-x86_64.msi",
+        "display_name": "Kasa Studio",
+        "exe": "KasaStudio.exe"
+      }
     }
   ]
 }

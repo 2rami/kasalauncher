@@ -187,6 +187,16 @@ private struct AppRow: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.warn)
                     .lineLimit(2)
+            } else if !item.message.isEmpty {
+                Text(item.message)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.subtext)
+                    .lineLimit(1)
+            } else if item.status == .locked {
+                Text(item.installed.map { "\($0) · KASA 로그인하면 판을 확인해요" } ?? "KASA 로그인하면 받을 수 있어요")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(Theme.subtext)
+                    .lineLimit(1)
             } else if item.status == .update_available, let from = item.installed, let to = item.latest {
                 HStack(spacing: 4) {
                     Text(from)
@@ -247,6 +257,12 @@ private struct RowAction: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.subtext)
                 .frame(width: 64, alignment: .trailing)
+        case (.locked, _):
+            Image(systemName: "lock.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.subtext)
+                .frame(width: 64, alignment: .trailing)
+                .help("KASA 계정으로 로그인하면 받을 수 있어요")
         case (.unreleased, _):
             Text("준비 중")
                 .font(.system(size: 11.5, weight: .medium))

@@ -1,24 +1,57 @@
-//! macOS — 설치된 판 읽기, 실행 중인지 보기, dmg 에서 `.app` 을 꺼내 바꿔 넣기.
+//! macOS — 설치된 판 읽기, 실행 중인지 보기, dmg·zip 에서 `.app` 을 꺼내 바꿔 넣기.
 //! 도구는 절대 경로로 부른다 — 라이브러리로 실릴 때는 PATH 가 비어 있을 수 있다.
 const std = @import("std");
 const Io = std.Io;
 const catalog = @import("catalog.zig");
+const channel = @import("channel.zig");
+const platform = @import("platform.zig");
 
 pub const Installed = struct {
     dir: []const u8,
     version: []const u8,
 };
 
-pub fn findInstalled(arena: std.mem.Allocator, io: Io, dirs: []const []const u8, bundle: []const u8) ?Installed {
+pub fn findInstalled(arena: std.mem.Allocator, io: Io, dirs: []const []const u8, s: platform.Spec) ?Installed {
     for (dirs) |dir| {
-        const plist = std.fmt.allocPrint(arena, "{s}/{s}/Contents/Info.plist", .{ dir, bundle }) catch return null;
+        const plist = std.fmt.allocPrint(arena, "{s}/{s}/Contents/Info.plist", .{ dir, s.name }) catch return null;
         Io.Dir.accessAbsolute(io, plist, .{}) catch continue;
+        if (s.go_executable) |exe| {
+            const bin = std.fmt.allocPrint(arena, "{s}/{s}/Contents/MacOS/{s}", .{ dir, s.name, exe }) catch return null;
+            const stamp = goBuildTime(arena, io, bin) catch continue;
+            return .{ .dir = dir, .version = channel.commitVersion(arena, stamp) catch continue };
+        }
         const out = runOk(arena, io, &.{ "/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist }) catch continue;
         const version = std.mem.trim(u8, out, " \r\n\t");
         if (version.len == 0) continue;
         return .{ .dir = dir, .version = version };
     }
     return null;
+}
+
+/// Go 실행 파일에 박힌 빌드 기록의 `vcs.time=` 값. 파일을 조각으로 읽으며 찾는다 — 조각 경계에 걸린 표식도 놓치지 않게 꼬리를 겹친다.
+pub fn goBuildTime(arena: std.mem.Allocator, io: Io, path: []const u8) ![]const u8 {
+    const marker = "vcs.time=";
+    const file = try Io.Dir.openFileAbsolute(io, path, .{});
+    defer file.close(io);
+    var rbuf: [64 * 1024]u8 = undefined;
+    var fr = file.reader(io, &rbuf);
+    var window: [256 * 1024 + 64]u8 = undefined;
+    var kept: usize = 0;
+    while (true) {
+        const n = try fr.interface.readSliceShort(window[kept .. kept + 256 * 1024]);
+        if (n == 0) return error.NoBuildTime;
+        const have = window[0 .. kept + n];
+        if (std.mem.indexOf(u8, have, marker)) |at| {
+            const start = at + marker.len;
+            if (have.len - start >= 40) {
+                const end = std.mem.indexOfAnyPos(u8, have, start, "\n\x00") orelse return error.NoBuildTime;
+                return arena.dupe(u8, have[start..end]);
+            }
+        }
+        const tail = @min(have.len, 64);
+        std.mem.copyForwards(u8, window[0..tail], have[have.len - tail ..]);
+        kept = tail;
+    }
 }
 
 pub fn openUrl(gpa: std.mem.Allocator, io: Io, url: []const u8) !void {
@@ -43,6 +76,78 @@ pub fn isRunning(gpa: std.mem.Allocator, io: Io, app_path: []const u8) bool {
     defer gpa.free(result.stdout);
     defer gpa.free(result.stderr);
     return result.term.success();
+}
+
+pub fn install(gpa: std.mem.Allocator, io: Io, s: platform.Spec, t: platform.Target) !void {
+    const opts: InstallOptions = .{ .dmg = t.package, .bundle = s.name, .team = s.team, .dest_dir = t.dest_dir, .work_dir = t.work_dir };
+    switch (s.package) {
+        .zip => {
+            try installZipApp(gpa, io, opts);
+            if (s.cli) |cli| try placeCli(gpa, io, t, cli, s.cli_dir orelse return error.InvalidCli);
+        },
+        else => try installDmg(gpa, io, opts),
+    }
+}
+
+pub fn updateConfigPath(buf: []u8, home: []const u8, s: platform.Spec) ![]const u8 {
+    return std.fmt.bufPrint(buf, "{s}/{s}/update.json", .{ home, s.data_dir orelse return error.NoDataDir });
+}
+
+pub fn askSelfUpdate(gpa: std.mem.Allocator, io: Io, home: []const u8, dir: []const u8, s: platform.Spec) !void {
+    _ = dir;
+    const cli = s.cli orelse return error.NoCli;
+    const path = try std.fmt.allocPrint(gpa, "{s}/{s}/{s}", .{ home, s.cli_dir orelse return error.NoCli, cli });
+    defer gpa.free(path);
+    const result = try std.process.run(gpa, io, .{ .argv = &.{ path, "command", "{\"name\":\"update.check\"}" } });
+    defer gpa.free(result.stdout);
+    defer gpa.free(result.stderr);
+    if (!result.term.success()) return error.CommandFailed;
+}
+
+/// zip 의 `.app` 을 풀어 서명 팀을 보고 바꿔 넣는다(옛 판은 `.이름.app.previous`).
+fn installZipApp(gpa: std.mem.Allocator, io: Io, opts: InstallOptions) !void {
+    try catalog.checkBundleName(opts.bundle);
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try Io.Dir.cwd().createDirPath(io, opts.work_dir);
+    var work = try Io.Dir.openDirAbsolute(io, opts.work_dir, .{});
+    defer work.close(io);
+    try work.deleteTree(io, "unzip");
+    const out = try std.fmt.allocPrint(arena, "{s}/unzip", .{opts.work_dir});
+    _ = try runOk(arena, io, &.{ "/usr/bin/ditto", "-x", "-k", opts.dmg, out });
+    const src = try std.fmt.allocPrint(arena, "{s}/{s}", .{ out, opts.bundle });
+    Io.Dir.accessAbsolute(io, src, .{}) catch return error.BundleNotInImage;
+    if (opts.team) |team| try checkSignature(arena, io, src, team);
+    try swapInto(arena, io, src, opts);
+}
+
+/// zip 에 같이 든 명령줄 도구를 `~/<cli_dir>/` 에 놓고 `~/.local/bin/` 에서 잇는다. 그 자리에 사람이 둔 진짜 파일이 있으면 건드리지 않는다.
+fn placeCli(gpa: std.mem.Allocator, io: Io, t: platform.Target, cli: []const u8, cli_dir: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const src = try std.fmt.allocPrint(arena, "{s}/unzip/{s}", .{ t.work_dir, cli });
+    Io.Dir.accessAbsolute(io, src, .{}) catch return;
+    const dir = try std.fmt.allocPrint(arena, "{s}/{s}", .{ t.home, cli_dir });
+    try Io.Dir.cwd().createDirPath(io, dir);
+    const dest = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, cli });
+    const next = try std.fmt.allocPrint(arena, "{s}.new", .{dest});
+    _ = try runOk(arena, io, &.{ "/usr/bin/ditto", src, next });
+    try Io.Dir.renameAbsolute(next, dest, io);
+
+    const bin = try std.fmt.allocPrint(arena, "{s}/.local/bin", .{t.home});
+    try Io.Dir.cwd().createDirPath(io, bin);
+    const link = try std.fmt.allocPrint(arena, "{s}/{s}", .{ bin, cli });
+    var target_buf: [1024]u8 = undefined;
+    if (Io.Dir.cwd().readLink(io, link, &target_buf)) |len| {
+        if (std.mem.eql(u8, target_buf[0..len], dest)) return;
+    } else |err| switch (err) {
+        error.FileNotFound => {},
+        else => return,
+    }
+    Io.Dir.cwd().deleteFile(io, link) catch {};
+    try Io.Dir.cwd().symLink(io, dest, link, .{});
 }
 
 pub const InstallOptions = struct {
@@ -71,6 +176,12 @@ pub fn installDmg(gpa: std.mem.Allocator, io: Io, opts: InstallOptions) !void {
     Io.Dir.accessAbsolute(io, src, .{}) catch return error.BundleNotInImage;
     if (opts.team) |team| try checkSignature(arena, io, src, team);
 
+    try swapInto(arena, io, src, opts);
+}
+
+/// `src` 의 앱을 설치 자리 옆에 복사해 서명을 다시 보고, 옛 판을 `.이름.app.previous` 로 비켜 놓은 뒤 이름을 바꿔 넣는다.
+fn swapInto(arena: std.mem.Allocator, io: Io, src: []const u8, opts: InstallOptions) !void {
+    try Io.Dir.cwd().createDirPath(io, opts.dest_dir);
     var dest = try Io.Dir.openDirAbsolute(io, opts.dest_dir, .{});
     defer dest.close(io);
     const incoming_name = try std.fmt.allocPrint(arena, ".{s}.incoming", .{opts.bundle});

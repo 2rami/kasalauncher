@@ -1,6 +1,6 @@
 # 카사런처 (KasaLauncher)
 
-카사 앱(카사텀, KasaDesk, KasaLite, 카사 스튜디오)을 한곳에서 설치하고 업데이트하는 작은 앱이다.
+카사 앱(카사텀, KasaDesk, KasaLite, 카사브라우저, 카사 스튜디오)을 한곳에서 설치하고 업데이트하는 작은 앱이다.
 맥은 메뉴 막대, Windows 는 알림 영역에 산다.
 
 ## 구조
@@ -12,6 +12,7 @@
 | `src/download.zig` | 받으면서 sha256 을 세고 GitHub 가 알려 준 값과 같을 때만 쓴다 |
 | `src/fleet.zig` | 내 기기 — KASA 계정 로그인, 이 기기 판 올리기, 다른 기기에 업데이트 맡기기 |
 | `src/relay.zig` | KASA 관문에 묻는 HTTP. 요청마다 마감을 둔다 |
+| `src/channel.zig` | GitHub 릴리스가 아닌 앱(카사브라우저)의 업데이트 창구. 커밋 시각을 UTC 판 번호(`2026.11.27.0143`)로 바꾼다 |
 | `src/macos.zig` | dmg 를 붙여 `.app` 을 꺼내고 서명 팀을 확인한 뒤 바꿔 넣는다. 옛 판은 `.이름.app.previous` 로 남는다 |
 | `src/windows.zig` | 설치 목록(Uninstall 키)에서 판을 읽고, MSI 를 관리자 승인으로 설치한다 |
 | `src/api.zig`, `include/kasalauncher.h` | 맥 화면이 쓰는 C 창구(정적 라이브러리) |
@@ -32,6 +33,17 @@ KASA 계정(Google·GitHub)으로 로그인하면 같은 계정의 런처들이 
 - Windows 기기에 맡기면 그 기기 화면에 관리자 승인 창이 뜬다. 카사 앱 MSI 가 컴퓨터 전체 설치라서다.
 
 관문 쪽 규약은 카사텀 레포 `crates/kasa-gateway/src/gateway_launcher.rs` 에 있다.
+
+## 창구 앱(카사브라우저)
+
+카사브라우저는 공개 릴리스가 아니라 토큰이 있어야 받는 업데이트 창구로 나간다. 관문은 상태 폴더의 `relay-launcher-channels.json` 에 적힌
+계정의 런처에게만 창구 주소·토큰을 준다(`/relay/launcher/channels`). 로그인 안 했거나 허락이 없으면 그 줄은 「로그인 필요」로 잠긴다.
+
+- 맥은 zip 의 `.app` 을 풀어 서명 팀을 확인하고 바꿔 넣는다. 같이 든 `kb` 는 `~/.local/share/kasa-browser-osr/` 에 놓고 `~/.local/bin/kb` 로 잇는다.
+- Windows 는 `<폴더>.next` 에 풀어 `BUILD.json` 이 적은 파일마다 SHA-256 을 맞춘 뒤 폴더째 바꾼다(그 묶음엔 코드 서명이 없다).
+- 깐 뒤 앱의 창구 설정(`update.json`)이 없으면 놓는다 — 그다음부터는 브라우저가 아무도 안 쓸 때 스스로 바꿔 끼운다.
+- 이미 스스로 업데이트하는 브라우저가 켜져 있으면 런처는 바꿔 끼우지 않고 `kb command update.check` 로 깨우기만 한다. 두 쪽이 같은 폴더를 다투지 않게.
+- 깔린 판은 맥은 실행 파일의 Go 빌드 기록(`vcs.time`), Windows 는 `BUILD.json` 의 `source_time` 에서 읽는다.
 
 ## 빌드
 

@@ -117,6 +117,12 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
+    // 로그인했으면 창구 열쇠부터 받는다 — 창구 앱(카사브라우저)은 그 열쇠가 있어야 판을 읽는다.
+    if (f.state == .signed_in) {
+        try f.start();
+        var waited: usize = 0;
+        while (waited < 50 and channelCount(e) == 0) : (waited += 1) try io.sleep(.fromMilliseconds(100), .awake);
+    }
     e.refresh();
     if (std.mem.eql(u8, cmd, "install") or std.mem.eql(u8, cmd, "install-all")) {
         if (std.mem.eql(u8, cmd, "install")) {
@@ -140,6 +146,12 @@ fn logoutSent(f: *fleet.Fleet) bool {
     f.mutex.lockUncancelable(f.io);
     defer f.mutex.unlock(f.io);
     return f.logout_token.len == 0;
+}
+
+fn channelCount(e: *engine.Engine) usize {
+    e.mutex.lockUncancelable(e.io);
+    defer e.mutex.unlock(e.io);
+    return e.channel_count;
 }
 
 fn busy(e: *engine.Engine) bool {

@@ -1,30 +1,51 @@
-//! 카탈로그 — 런처가 아는 앱과 각 OS의 설치 파일을 찾는 규칙. 앱의 최신 판은 각 앱의 GitHub 릴리스에서 온다.
+//! 카탈로그 — 런처가 아는 앱과 각 OS의 설치 파일을 찾는 규칙. 앱의 최신 판은 각 앱의 GitHub 릴리스에서, `channel` 이 있는 앱은
+//! KASA 관문이 허락한 계정에만 알려 주는 업데이트 창구(`channel.zig`)에서 온다.
 const std = @import("std");
 
 pub const default_json = @embedFile("catalog.json");
 
+/// `dmg`·`msi` 는 설치 파일, `zip` 은 앱을 통째로 묶은 것(창구 앱).
+pub const Package = enum { dmg, msi, zip };
+
 pub const MacOS = struct {
-    /// 릴리스 자산 이름 패턴. `*` 하나 이상이 아무 글자와 맞는다.
+    /// 릴리스 자산 이름 패턴. `*` 하나 이상이 아무 글자와 맞는다. 창구 앱은 창구의 플랫폼 이름(`darwin-arm64`).
     asset: []const u8,
     /// 설치될 `.app` 이름. 지우기·바꿔 넣기의 대상이라 `checkBundleName` 을 통과해야 한다.
     bundle: []const u8,
     /// 있으면 받은 앱의 서명 팀이 이것이어야 설치한다.
     team: ?[]const u8 = null,
+    package: Package = .dmg,
+    /// 있으면 깔린 판을 Info.plist 가 아니라 이 실행 파일의 Go 빌드 기록(`vcs.time`)에서 읽는다 — 매일 판은 판 번호가 늘 같다.
+    go_executable: ?[]const u8 = null,
+    /// zip 에 같이 든 명령줄 도구. `~/<cli_dir>/<cli>` 에 놓고 `~/.local/bin/<cli>` 로 잇는다.
+    cli: ?[]const u8 = null,
+    cli_dir: ?[]const u8 = null,
+    /// 앱이 스스로 업데이트할 때 읽는 창구 설정(`update.json`)의 폴더(`~` 아래).
+    data_dir: ?[]const u8 = null,
 };
 
 pub const Windows = struct {
     asset: []const u8,
-    /// 설치 목록(Uninstall 키)의 DisplayName. 설치된 판을 읽는 데 쓴다.
+    /// 설치 목록(Uninstall 키)의 DisplayName. 설치된 판을 읽는 데 쓴다. zip 앱은 새로 깔 폴더 이름.
     display_name: []const u8,
     /// 설치 폴더 안의 실행 파일(`bin\\app.exe` 처럼 폴더 안쪽 경로도 된다). 돌고 있나 볼 때는 파일 이름만 쓴다.
     exe: []const u8,
+    package: Package = .msi,
+    /// zip 앱이 깔려 있을 수 있는 폴더들(`%LOCALAPPDATA%` 같은 환경 변수를 쓴다). 새로 깔 때는 첫 번째.
+    folders: []const []const u8 = &.{},
+    /// zip 에 같이 든 명령줄 도구(설치 폴더 안).
+    cli: ?[]const u8 = null,
+    /// `%APPDATA%` 아래 창구 설정 폴더.
+    data_dir: ?[]const u8 = null,
 };
 
 pub const App = struct {
     id: []const u8,
     name: []const u8,
     tagline: []const u8 = "",
-    repo: []const u8,
+    repo: []const u8 = "",
+    /// 있으면 GitHub 대신 관문이 허락한 업데이트 창구에서 최신 판을 읽는다.
+    channel: ?[]const u8 = null,
     tag_prefix: []const u8 = "v",
     prerelease: bool = false,
     macos: ?MacOS = null,
@@ -43,8 +64,20 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Catalog {
     if (!std.mem.eql(u8, cat.schema, schema)) return error.UnknownCatalogSchema;
     for (cat.apps) |app| {
         if (!validId(app.id)) return error.InvalidAppId;
-        if (!validRepo(app.repo)) return error.InvalidRepo;
-        if (app.macos) |m| try checkBundleName(m.bundle);
+        if (app.channel) |c| {
+            if (!validId(c)) return error.InvalidChannel;
+        } else if (!validRepo(app.repo)) return error.InvalidRepo;
+        if (app.macos) |m| {
+            try checkBundleName(m.bundle);
+            if (m.cli) |c| if (!plainName(c)) return error.InvalidCli;
+            if (m.cli_dir) |d| if (!relativePath(d)) return error.InvalidCli;
+            if (m.data_dir) |d| if (!relativePath(d)) return error.InvalidDataDir;
+            if (m.go_executable) |x| if (!plainName(x)) return error.InvalidExe;
+        }
+        if (app.windows) |w| {
+            if (w.cli) |c| if (!plainName(c)) return error.InvalidCli;
+            if (w.data_dir) |d| if (!plainName(d)) return error.InvalidDataDir;
+        }
         if (app.windows) |w| if (w.exe.len == 0 or w.exe[0] == '\\' or std.mem.indexOfAny(u8, w.exe, "/:") != null or
             std.mem.indexOf(u8, w.exe, "..") != null or !std.mem.endsWith(u8, w.exe, ".exe")) return error.InvalidExe;
     }
@@ -54,6 +87,20 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Catalog {
 fn validId(id: []const u8) bool {
     if (id.len == 0 or id.len > 40) return false;
     for (id) |c| if (!(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-')) return false;
+    return true;
+}
+
+/// 폴더 구분자·상위 폴더가 없는 이름 하나.
+fn plainName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 80 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
+    return std.mem.indexOfAny(u8, name, "/\\:\x00") == null;
+}
+
+/// `~` 아래의 상대 경로. 각 조각이 `plainName` 이어야 한다.
+fn relativePath(path: []const u8) bool {
+    if (path.len == 0 or path.len > 200) return false;
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |part| if (!plainName(part)) return false;
     return true;
 }
 

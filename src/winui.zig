@@ -871,6 +871,11 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
         .waiting_quit => text(g, "앱을 끄면 바로 바꿔 넣어요", f.small, p.sub, detail_rect, .near),
         .idle => if (a.status == .failed and a.message.len > 0) {
             text(g, a.message, f.small, p.warn, detail_rect, .near);
+        } else if (a.message.len > 0) {
+            text(g, a.message, f.small, p.sub, detail_rect, .near);
+        } else if (a.status == .locked) {
+            const line_text = if (a.installed) |v| std.fmt.bufPrint(&buf, "{s} · KASA 로그인하면 판을 확인해요", .{v}) catch v else "KASA 로그인하면 받을 수 있어요";
+            text(g, line_text, f.small, p.sub, detail_rect, .near);
         } else if (a.status == .update_available and a.installed != null and a.latest != null) {
             const from_w = measure(g, a.installed.?, f.small);
             text(g, a.installed.?, f.small, p.sub, detail_rect, .near);
@@ -897,6 +902,7 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
             .failed => if (a.latest != null) pillButton(g, f, pill, "다시", false, i),
             .up_to_date => drawCheck(g, .{ .x = pill.x + pill.w - ui.s(18), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.good),
             .unreleased => text(g, "준비 중", f.small, p.sub, pill, .far_middle),
+            .locked => text(g, "로그인 필요", f.small, p.sub, pill, .far_middle),
             .unknown => text(g, "확인 못 함", f.small, p.sub, pill, .far_middle),
             else => {},
         },
@@ -1231,6 +1237,8 @@ fn drawMonogram(g: *w.GpGraphics, f: Fonts, a: AppView, r: w.RectF) void {
         .{ 0xFF7C8DA8, 0xFF4D5D78 }
     else if (std.mem.eql(u8, a.id, "kasa-studio"))
         .{ 0xFFE07AA5, 0xFFA94B86 }
+    else if (std.mem.eql(u8, a.id, "kasa-browser"))
+        .{ 0xFFF0A04B, 0xFFC4672A }
     else
         .{ 0xFF8A7CE0, 0xFF5A4DB0 };
     const inset = r.w * 0.08;

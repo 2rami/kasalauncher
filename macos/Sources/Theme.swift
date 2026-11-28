@@ -34,6 +34,7 @@ enum Theme {
         case "kasadesk": return (Color(hex: 0x2FB3A3), Color(hex: 0x1D7F86))
         case "kasalite": return (Color(hex: 0x7C8DA8), Color(hex: 0x4D5D78))
         case "kasa-studio": return (Color(hex: 0xE07AA5), Color(hex: 0xA94B86))
+        case "kasa-browser": return (Color(hex: 0xF0A04B), Color(hex: 0xC4672A))
         default: return (Color(hex: 0x8A7CE0), Color(hex: 0x5A4DB0))
         }
     }

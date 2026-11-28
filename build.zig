@@ -63,7 +63,7 @@ pub fn build(b: *std.Build) void {
     const tests = b.addTest(.{ .root_module = core });
     const test_step = b.step("test", "코어 시험");
     test_step.dependOn(&b.addRunArtifact(tests).step);
-    for ([_][]const u8{ "src/catalog.zig", "src/github.zig", "src/fleet.zig" }) |file| {
+    for ([_][]const u8{ "src/catalog.zig", "src/github.zig", "src/fleet.zig", "src/channel.zig" }) |file| {
         const t = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = target,
