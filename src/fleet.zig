@@ -1,4 +1,4 @@
-//! 내 기기들 — KASA 계정으로 로그인한 런처끼리 서로의 앱 판을 보고, 다른 기기에 업데이트를 맡긴다.
+//! 내 기기들 — 카사 계정으로 로그인한 런처끼리 서로의 앱 판을 보고, 다른 기기에 업데이트를 맡긴다.
 //! 관문 쪽 규약은 카사텀 레포 `crates/kasa-gateway/src/gateway_launcher.rs`.
 //!
 //! - 로그인은 시스템 브라우저의 Google·GitHub(관문의 PKCE 되돌아오기 로그인). 이 기기 127.0.0.1 의 임의 포트가
@@ -715,6 +715,14 @@ fn acceptCallback(io: Io, server: *Io.net.Server, state: []const u8, code: *Text
 
 const page_template = @embedFile("callback.html");
 
+/// 판 머리와 같은 런처 그림을 페이지에 박는다 — 127.0.0.1 한 번 답하고 닫는 자리라 그림 파일을 따로 줄 길이 없다.
+fn mark_png_base64(arena: std.mem.Allocator) ![]const u8 {
+    const png = @embedFile("launcher-icon-128.png");
+    const enc = std.base64.standard.Encoder;
+    const out = try arena.alloc(u8, enc.calcSize(png.len));
+    return enc.encode(out, png);
+}
+
 /// 로그인 끝 페이지(HTTP 응답 통째) — 이름·색·문구는 브랜드에서, 표식은 화면의 머리 표식과 같은 그림.
 fn callbackPage(arena: std.mem.Allocator, look: brand.Brand, done: bool) ![]const u8 {
     const c = look.colors;
@@ -730,7 +738,8 @@ fn callbackPage(arena: std.mem.Allocator, look: brand.Brand, done: bool) ![]cons
         .{ "%accent0%", c.accent[0] },                 .{ "%accent1%", c.accent[1] },
         .{ "%good0%", c.good[0] },                     .{ "%good1%", c.good[1] },
         .{ "%warn0%", c.warn[0] },                     .{ "%warn1%", c.warn[1] },
-        .{ "%marktop%", c.mark_top[0] },               .{ "%markbottom%", c.mark_bottom[0] },
+        .{ "%markbottom%", c.mark_bottom[0] },
+        .{ "%markimg%", try mark_png_base64(arena) },
     };
     var html: []const u8 = page_template;
     for (fills) |pair| html = try std.mem.replaceOwned(u8, arena, html, pair[0], try escapeHtml(arena, pair[1]));
@@ -816,7 +825,7 @@ pub fn describe(err: anyerror) []const u8 {
         error.LoginCanceled => "",
         error.AccessDenied => "로그인을 취소했어요",
         error.Timeout => "로그인 시간이 지났어요. 다시 해 주세요",
-        error.NotLinked => "이 계정은 아직 KASA 계정에 연결돼 있지 않아요",
+        error.NotLinked => "이 계정은 아직 카사 계정에 연결돼 있지 않아요",
         error.LoginUnavailable => "계정 서버가 로그인을 받지 않아요",
         else => "로그인하지 못했어요",
     };

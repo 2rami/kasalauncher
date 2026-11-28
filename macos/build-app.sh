@@ -20,9 +20,18 @@ swiftc -O -target arm64-apple-macos14 \
 
 # 로그인 단추 로고는 회사 공식 SVG 를 그대로 싣는다(brand/README.md).
 cp brand/providers/google.svg brand/providers/github.svg "$APP/Contents/Resources/"
+# 앱 줄의 아이콘 — 안 깔린 앱도 그 앱 얼굴로 보이게 런처가 실어 온다.
+mkdir -p "$APP/Contents/Resources/apps"
+cp brand/apps/*.png "$APP/Contents/Resources/apps/"
+cp brand/launcher-icon-128.png "$APP/Contents/Resources/"
 
+# 앱 아이콘 — 캐릭터 넷이 모인 그림(brand/launcher-icon.png)에 맥 아이콘 격자 여백을 둔 판(macos/AppIcon-1024.png).
 ICON_DIR=$(mktemp -d "${TMPDIR:-/tmp}/kasalauncher-icon.XXXXXX")
-swift macos/make-icon.swift "$ICON_DIR/AppIcon.iconset"
+mkdir -p "$ICON_DIR/AppIcon.iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" macos/AppIcon-1024.png --out "$ICON_DIR/AppIcon.iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z $((size * 2)) $((size * 2)) macos/AppIcon-1024.png --out "$ICON_DIR/AppIcon.iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
 iconutil -c icns "$ICON_DIR/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "${ICON_DIR:?}"
 

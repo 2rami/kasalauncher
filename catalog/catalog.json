@@ -21,7 +21,7 @@
     },
     {
       "id": "kasadesk",
-      "name": "KasaDesk",
+      "name": "카사데스크",
       "tagline": "다른 기기 화면을 보는 뷰어",
       "repo": "2rami/kasadesk",
       "tag_prefix": "v",
@@ -39,7 +39,7 @@
     },
     {
       "id": "kasalite",
-      "name": "KasaLite",
+      "name": "카사라이트",
       "tagline": "터미널만 남긴 가벼운 카사텀",
       "repo": "2rami/kasalite",
       "tag_prefix": "lite-v",
@@ -84,7 +84,7 @@
     },
     {
       "id": "kasa-studio",
-      "name": "카사 스튜디오",
+      "name": "카사스튜디오",
       "tagline": "Live2D 방송 작업실",
       "repo": "2rami/kasa-studio",
       "tag_prefix": "v",

@@ -12,7 +12,7 @@ html,body{height:100%}
 body{margin:0;word-break:keep-all;overflow-wrap:anywhere;display:grid;place-items:center;color:var(--text);background:radial-gradient(900px 520px at 50% -12%,color-mix(in srgb,var(--accent) 22%,transparent),transparent 70%),var(--bg);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 main{width:min(392px,calc(100vw - 32px));padding:40px 32px 28px;border-radius:22px;background:var(--card);text-align:center;box-shadow:0 0 0 1px color-mix(in srgb,var(--text) 7%,transparent),0 28px 64px -28px var(--shadow);animation:rise .55s cubic-bezier(.2,.8,.2,1) both}
 .mark{position:relative;width:68px;height:68px;margin:0 auto 22px;animation:pop .6s .1s cubic-bezier(.2,1.4,.4,1) both}
-.mark svg{display:block;width:68px;height:68px;filter:drop-shadow(0 8px 14px color-mix(in srgb,%markbottom% 40%,transparent))}
+.mark img{display:block;width:68px;height:68px;filter:drop-shadow(0 8px 14px color-mix(in srgb,%markbottom% 35%,transparent))}
 .badge{position:absolute;right:-7px;bottom:-7px;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;box-shadow:0 0 0 4px var(--card);animation:pop .5s .35s cubic-bezier(.2,1.6,.4,1) both}
 .badge.ok{background:var(--good)}
 .badge.no{background:var(--warn)}
@@ -28,12 +28,7 @@ footer i{width:6px;height:6px;border-radius:50%;background:var(--accent);opacity
 </style>
 <main>
   <div class="mark">
-    <svg viewBox="0 0 64 64" aria-hidden="true">
-      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="%marktop%"/><stop offset="1" stop-color="%markbottom%"/></linearGradient></defs>
-      <rect width="64" height="64" rx="18" fill="url(#g)"/>
-      <g fill="#fff"><rect x="15.4" y="15.4" width="14.6" height="14.6" rx="3.4"/><rect x="34" y="15.4" width="14.6" height="14.6" rx="3.4"/><rect x="15.4" y="34" width="14.6" height="14.6" rx="3.4"/></g>
-      <path d="M41.3 36.4v9.2M37.3 41.9l4 4.1 4-4.1" fill="none" stroke="#fff" stroke-opacity=".92" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
+    <img src="data:image/png;base64,%markimg%" alt="">
     <span class="badge %badge%">
       <svg class="v" viewBox="0 0 14 14"><path d="M3 7.4l2.6 2.5L11 4.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <svg class="x" viewBox="0 0 14 14"><path d="M4 4l6 6M10 4l-6 6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>

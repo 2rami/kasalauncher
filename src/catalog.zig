@@ -1,5 +1,5 @@
 //! 카탈로그 — 런처가 아는 앱과 각 OS의 설치 파일을 찾는 규칙. 앱의 최신 판은 각 앱의 GitHub 릴리스에서, `channel` 이 있는 앱은
-//! KASA 관문이 허락한 계정에만 알려 주는 업데이트 창구(`channel.zig`)에서 온다.
+//! 카사 관문이 허락한 계정에만 알려 주는 업데이트 창구(`channel.zig`)에서 온다.
 const std = @import("std");
 
 pub const default_json = @embedFile("catalog.json");

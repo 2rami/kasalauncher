@@ -1,4 +1,4 @@
-//! 업데이트 창구 — 공개 GitHub 릴리스가 아닌 앱(카사브라우저)의 최신 판. 주소와 토큰은 KASA 관문이 허락한 계정의 런처에게만
+//! 업데이트 창구 — 공개 GitHub 릴리스가 아닌 앱(카사브라우저)의 최신 판. 주소와 토큰은 카사 관문이 허락한 계정의 런처에게만
 //! 준다(`/relay/launcher/channels`). 창구 규약은 카사브라우저 레포 `docs/updates.md`:
 //! `GET <url>/v1/<platform>/latest.json` → `revision`·`commitTime`·`file`·`size`·`sha256`, 판은 `<url>/v1/files/<file>`.
 const std = @import("std");

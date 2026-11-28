@@ -16,7 +16,7 @@ const Handle = struct {
 };
 
 /// `options_json`: `{"apps_dir", "cache_dir", "config_dir", "home", "gateway"}` — apps_dir 은 비워 두면 기본 폴더,
-/// gateway 는 비워 두면 KASA 관문.
+/// gateway 는 비워 두면 카사 관문.
 export fn kl_create(options_json: ?[*:0]const u8) ?*Handle {
     return create(options_json) catch null;
 }

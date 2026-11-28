@@ -193,7 +193,7 @@ private struct AppRow: View {
                     .foregroundStyle(Theme.subtext)
                     .lineLimit(1)
             } else if item.status == .locked {
-                Text(item.installed.map { "\($0) · 로그인 필요" } ?? "KASA 로그인하면 받을 수 있어요")
+                Text(item.installed.map { "\($0) · 로그인 필요" } ?? "로그인하면 받을 수 있어요")
                     .font(.system(size: 11.5).monospacedDigit())
                     .foregroundStyle(Theme.subtext)
                     .lineLimit(1)
@@ -262,7 +262,7 @@ private struct RowAction: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.subtext)
                 .frame(width: 64, alignment: .trailing)
-                .help("KASA 계정으로 로그인하면 받을 수 있어요")
+                .help("\(Brand.shared.account)으로 로그인하면 받을 수 있어요")
         case (.unreleased, _):
             Text("준비 중")
                 .font(.system(size: 11.5, weight: .medium))

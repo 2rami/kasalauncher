@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// 카사런처의 표식 — 네 칸 격자 중 오른쪽 아래 칸이 내려받는 화살표다.
-/// 메뉴 막대 아이콘·머리 표식·앱 아이콘(`make-icon.swift`)이 같은 모양을 쓴다.
+/// 메뉴 막대 아이콘이 이 모양을 쓴다. 판 머리와 앱 아이콘은 캐릭터 넷이 모인 그림(`brand/launcher-icon.png`)이다.
 enum Mark {
     /// 단위 정사각형(0…1) 안의 네 칸 자리.
     static let tiles: [CGRect] = [
@@ -61,50 +61,36 @@ enum Mark {
     }
 }
 
-/// 머리의 표식 — 강조색 판 위의 흰 격자.
+/// 판 머리의 런처 그림 — 캐릭터 넷이 모인 앱 아이콘(`brand/launcher-icon-128.png`).
 struct MarkTile: View {
     var size: CGFloat = 26
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(LinearGradient(colors: [Theme.markTop, Theme.markBottom], startPoint: .topLeading, endPoint: .bottomTrailing))
-            MarkShape(inset: 0.24, lineWidth: 0.075)
-                .fill(.white)
+        Group {
+            if let image = IconCache.launcher() {
+                Image(nsImage: image).resizable().interpolation(.high)
+            } else {
+                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                    .fill(LinearGradient(colors: [Theme.markTop, Theme.markBottom], startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
         }
         .frame(width: size, height: size)
-        .background(
-            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(Theme.markBottom.opacity(0.30))
-                .offset(y: 1.5)
-                .blur(radius: 2)
-        )
+        .shadow(color: Theme.markBottom.opacity(0.25), radius: 2, y: 1)
     }
 }
 
-/// 표식의 칸과 화살표를 한 모양으로 — Canvas 로 그리면 처음 뜰 때 수백 MB 를 잡았다.
-private struct MarkShape: Shape {
-    let inset: CGFloat
-    let lineWidth: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let r = rect.insetBy(dx: rect.width * inset, dy: rect.height * inset)
-        var p = Mark.path(in: r, tileRadius: rect.width * 0.05)
-        p.addPath(Mark.arrow(in: r, lineWidth: rect.width * lineWidth))
-        return p
-    }
-}
-
-/// 깔린 앱은 그 앱 아이콘, 아니면 앱 색의 머리글자 판.
+/// 앱 아이콘 — 런처에 실어 온 그 앱의 아이콘(`brand/apps`)이 먼저다. 안 깔린 앱도 같은 얼굴로 보이게.
+/// 실어 오지 않은 앱은 깔린 앱의 아이콘, 그것도 없으면 앱 색의 머리글자 판.
 struct AppGlyph: View {
     let item: AppItem
     var size: CGFloat = 38
 
     var body: some View {
-        if let path = item.path, let icon = IconCache.icon(for: path) {
+        if let icon = IconCache.bundled(item.id) ?? item.path.flatMap({ IconCache.icon(for: $0) }) {
             Image(nsImage: icon)
                 .resizable()
                 .interpolation(.high)
                 .frame(width: size, height: size)
+                .opacity(item.status == .unreleased ? 0.55 : 1)
         } else {
             let (top, bottom) = Theme.tint(for: item.id)
             ZStack {
@@ -135,5 +121,22 @@ enum IconCache {
         return icon
     }
 
-    static func forget() { icons.removeAll() }
+    static func bundled(_ id: String) -> NSImage? {
+        let key = "bundled:" + id
+        if let hit = icons[key] { return hit }
+        guard let url = Bundle.main.url(forResource: id, withExtension: "png", subdirectory: "apps"),
+              let icon = NSImage(contentsOf: url) else { return nil }
+        icons[key] = icon
+        return icon
+    }
+
+    static func launcher() -> NSImage? {
+        if let hit = icons["bundled:launcher"] { return hit }
+        guard let url = Bundle.main.url(forResource: "launcher-icon-128", withExtension: "png"),
+              let icon = NSImage(contentsOf: url) else { return nil }
+        icons["bundled:launcher"] = icon
+        return icon
+    }
+
+    static func forget() { icons = icons.filter { $0.key.hasPrefix("bundled:") } }
 }

@@ -1,9 +1,13 @@
 const std = @import("std");
 
+/// 런처가 실어 오는 앱 아이콘(`brand/apps/<id>.png`). Windows 화면은 이 목록을 빌드에 박는다.
+const app_icons = [_][]const u8{ "kasaterm", "kasadesk", "kasalite", "kasa-browser", "kasa-studio" };
+
 /// 빌드에 박는 것들 — 앱 목록과 브랜드.
 fn embed(b: *std.Build, m: *std.Build.Module) void {
     m.addAnonymousImport("catalog.json", .{ .root_source_file = b.path("catalog/catalog.json") });
     m.addAnonymousImport("brand.json", .{ .root_source_file = b.path("brand/brand.json") });
+    m.addAnonymousImport("launcher-icon-128.png", .{ .root_source_file = b.path("brand/launcher-icon-128.png") });
 }
 
 pub fn build(b: *std.Build) void {
@@ -60,6 +64,9 @@ pub fn build(b: *std.Build) void {
         embed(b, gui.root_module);
         for ([_][]const u8{ "google-48.png", "github-48.png", "github-white-48.png" }) |png| {
             gui.root_module.addAnonymousImport(png, .{ .root_source_file = b.path(b.fmt("brand/providers/{s}", .{png})) });
+        }
+        for (app_icons) |id| {
+            gui.root_module.addAnonymousImport(b.fmt("app-{s}.png", .{id}), .{ .root_source_file = b.path(b.fmt("brand/apps/{s}.png", .{id})) });
         }
         for ([_][]const u8{ "user32", "gdi32", "gdiplus", "dwmapi", "shell32", "advapi32", "shlwapi" }) |lib_name| gui.root_module.linkSystemLibrary(lib_name, .{});
         b.installArtifact(gui);

@@ -209,6 +209,8 @@ const Ui = struct {
     palettes: [2]Palette,
     /// 로그인 단추 로고 — Google, GitHub(밝은 판), GitHub(어두운 판).
     logos: [3]?*w.GpBitmap = .{ null, null, null },
+    app_icons: [app_icon_ids.len]?*w.GpBitmap = @splat(null),
+    launcher_icon: ?*w.GpBitmap = null,
     title_text: [:0]const u16 = L("런처"),
     menu_open_text: [:0]const u16 = L("열기"),
     menu_quit_text: [:0]const u16 = L("끝내기"),
@@ -866,7 +868,10 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
     addHit(r, .{ .row = i });
 
     const icon: w.RectF = .{ .x = r.x + ui.s(10), .y = r.y + ui.s(9), .w = ui.s(40), .h = ui.s(40) };
-    if (!drawAppIcon(g, hdc, a, icon)) drawMonogram(g, f, a, icon);
+    // 실어 온 아이콘이 먼저다 — 깔린 실행 파일의 아이콘은 판마다 달라(옛 MSI 의 우산·모니터) 맥 판과 얼굴이 어긋났다.
+    if (bundledIcon(a.id)) |bmp| {
+        _ = w.GdipDrawImageRect(g, bmp, icon.x, icon.y, icon.w, icon.h);
+    } else if (!drawAppIcon(g, hdc, a, icon)) drawMonogram(g, f, a, icon);
 
     const tx = icon.x + icon.w + ui.s(12);
     const tw = r.w - (tx - r.x) - ui.s(84);
@@ -898,7 +903,7 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
         } else if (a.message.len > 0) {
             text(g, a.message, f.small, p.sub, detail_rect, .near);
         } else if (a.status == .locked) {
-            const line_text = if (a.installed) |v| std.fmt.bufPrint(&buf, "{s} · 로그인 필요", .{v}) catch v else "KASA 로그인하면 받을 수 있어요";
+            const line_text = if (a.installed) |v| std.fmt.bufPrint(&buf, "{s} · 로그인 필요", .{v}) catch v else "로그인하면 받을 수 있어요";
             text(g, line_text, f.small, p.sub, detail_rect, .near);
         } else if (a.status == .update_available and a.installed != null and a.latest != null) {
             const from_w = measure(g, a.installed.?, f.small);
@@ -935,16 +940,33 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
 
 // --- 내 기기 ---
 
+/// 실어 온 앱 아이콘 — 빌드의 `app_icons` 와 같은 목록.
+const app_icon_ids = [_][]const u8{ "kasaterm", "kasadesk", "kasalite", "kasa-browser", "kasa-studio" };
+const app_icon_pngs = blk: {
+    var out: [app_icon_ids.len][]const u8 = undefined;
+    for (app_icon_ids, 0..) |id, i| out[i] = @embedFile("app-" ++ id ++ ".png");
+    break :blk out;
+};
+
+fn bitmapFromPng(png: []const u8) ?*w.GpBitmap {
+    const stream = w.SHCreateMemStream(png.ptr, @intCast(png.len)) orelse return null;
+    defer _ = stream.vtbl.Release(stream);
+    var bmp: ?*w.GpBitmap = null;
+    return if (w.GdipCreateBitmapFromStream(stream, &bmp) == 0) bmp else null;
+}
+
+fn bundledIcon(id: []const u8) ?*w.GpBitmap {
+    for (app_icon_ids, 0..) |known, i| if (std.mem.eql(u8, known, id)) return ui.app_icons[i];
+    return null;
+}
+
 const logo_pngs = [3][]const u8{ @embedFile("google-48.png"), @embedFile("github-48.png"), @embedFile("github-white-48.png") };
 
 /// 로그인 단추 로고. 각 회사 공식 SVG 에서 구운 PNG(`brand/render-providers.swift`) — GDI+ 는 SVG 를 못 그린다.
 fn loadLogos() void {
-    for (logo_pngs, &ui.logos) |png, *slot| {
-        const stream = w.SHCreateMemStream(png.ptr, @intCast(png.len)) orelse continue;
-        defer _ = stream.vtbl.Release(stream);
-        var bmp: ?*w.GpBitmap = null;
-        if (w.GdipCreateBitmapFromStream(stream, &bmp) == 0) slot.* = bmp;
-    }
+    for (logo_pngs, &ui.logos) |png, *slot| slot.* = bitmapFromPng(png);
+    for (app_icon_pngs, &ui.app_icons) |png, *slot| slot.* = bitmapFromPng(png);
+    ui.launcher_icon = bitmapFromPng(@embedFile("launcher-icon-128.png"));
 }
 
 fn providerButton(g: *w.GpGraphics, f: Fonts, r: w.RectF, label: []const u8, logo: ?*w.GpBitmap, action: Action) void {
@@ -1290,6 +1312,10 @@ fn drawMarkArrow(g: *w.GpGraphics, r: w.RectF, width: f32, color: u32) void {
 }
 
 fn drawMarkTile(g: *w.GpGraphics, r: w.RectF) void {
+    if (ui.launcher_icon) |bmp| {
+        _ = w.GdipDrawImageRect(g, bmp, r.x, r.y, r.w, r.h);
+        return;
+    }
     const p = ui.pal();
     fillRound(g, .{ .x = r.x, .y = r.y + ui.s(1.5), .w = r.w, .h = r.h }, r.w * 0.28, 0x40000000 | (p.mark_bottom & 0xFFFFFF));
     fillRoundGradient(g, r, r.w * 0.28, p.mark_top, p.mark_bottom);
