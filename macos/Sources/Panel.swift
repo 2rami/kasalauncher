@@ -68,7 +68,7 @@ private struct Header: View {
         HStack(spacing: 10) {
             MarkTile(size: 28)
             VStack(alignment: .leading, spacing: 1) {
-                Text("카사런처")
+                Text(Brand.shared.name)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.text)
                 Text(summary)
@@ -193,7 +193,7 @@ private struct AppRow: View {
                     .foregroundStyle(Theme.subtext)
                     .lineLimit(1)
             } else if item.status == .locked {
-                Text(item.installed.map { "\($0) · KASA 로그인하면 판을 확인해요" } ?? "KASA 로그인하면 받을 수 있어요")
+                Text(item.installed.map { "\($0) · 로그인 필요" } ?? "KASA 로그인하면 받을 수 있어요")
                     .font(.system(size: 11.5).monospacedDigit())
                     .foregroundStyle(Theme.subtext)
                     .lineLimit(1)
@@ -287,16 +287,12 @@ private struct DevicesSection: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(Theme.subtext)
                 Spacer(minLength: 8)
-                if fleet?.signedIn != true {
-                    Text("KASA 계정")
+                if let fleet, fleet.signedIn {
+                    AccountChip(name: fleet.name)
+                } else {
+                    Text(Brand.shared.account)
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.subtext.opacity(0.8))
-                } else if let fleet {
-                    Text(fleet.name)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.subtext.opacity(0.8))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
                 }
             }
             .padding(.horizontal, 6)
@@ -327,19 +323,110 @@ private struct SignInCard: View {
     let login: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("로그인하면 다른 기기의 앱도 여기서 업데이트해요")
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.subtext)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
-                Pill(title: "Google로 로그인", filled: false, wide: true) { login("google") }
-                Pill(title: "GitHub로 로그인", filled: false, wide: true) { login("github") }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 11) {
+                MarkTile(size: 30)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(Brand.shared.text("signin_title"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                    Text(Brand.shared.text("signin_body"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.subtext)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            VStack(spacing: 6) {
+                ProviderButton(provider: .google) { login("google") }
+                ProviderButton(provider: .github) { login("github") }
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).fill(Theme.card))
+    }
+}
+
+/// 로그인 단추 — 각 회사의 공식 로고(`brand/providers`)를 바꾸지 않고 싣는다. GitHub 표식만 글자색을 따른다.
+private struct ProviderButton: View {
+    enum Provider: String {
+        case google, github
+        var label: String { Brand.shared.text(self == .google ? "signin_google" : "signin_github") }
+    }
+
+    let provider: Provider
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                ProviderLogo(provider: provider)
+                    .frame(width: 16, height: 16)
+                Text(provider.label)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+            }
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.controlRadius + 2, style: .continuous)
+                    .fill(Theme.button.opacity(hover ? 1 : 0.86))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.controlRadius + 2, style: .continuous)
+                    .strokeBorder(Theme.hairline, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(hover ? 0.10 : 0.05), radius: hover ? 4 : 2, y: 1)
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+private struct ProviderLogo: View {
+    let provider: ProviderButton.Provider
+
+    var body: some View {
+        if let image = Self.image(provider) {
+            if provider == .github {
+                Image(nsImage: image).renderingMode(.template).resizable().foregroundStyle(Theme.text)
+            } else {
+                Image(nsImage: image).resizable()
+            }
+        } else {
+            Color.clear
+        }
+    }
+
+    private static var cache: [String: NSImage] = [:]
+
+    static func image(_ provider: ProviderButton.Provider) -> NSImage? {
+        if let hit = cache[provider.rawValue] { return hit }
+        guard let url = Bundle.main.url(forResource: provider.rawValue, withExtension: "svg"),
+              let image = NSImage(contentsOf: url) else { return nil }
+        image.isTemplate = provider == .github
+        cache[provider.rawValue] = image
+        return image
+    }
+}
+
+/// 로그인한 계정 — 이름 첫 글자를 브랜드 표식 색 동그라미에.
+private struct AccountChip: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(String(name.first.map { String($0).uppercased() } ?? "K"))
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 16, height: 16)
+                .background(Circle().fill(LinearGradient(colors: [Theme.markTop, Theme.markBottom], startPoint: .topLeading, endPoint: .bottomTrailing)))
+            Text(name)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.subtext)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
     }
 }
 
@@ -349,7 +436,7 @@ private struct SigningInCard: View {
     var body: some View {
         HStack(spacing: 10) {
             ProgressView().controlSize(.small)
-            Text("브라우저에서 로그인을 마쳐 주세요")
+            Text(Brand.shared.text("signing_in"))
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 8)
@@ -592,10 +679,10 @@ private struct Footer: View {
                 Toggle("로그인할 때 열기", isOn: Binding(get: { atLogin }, set: setLogin))
                 if let fleet = state.fleet, fleet.signedIn {
                     Divider()
-                    Button("KASA 계정에서 로그아웃 (\(fleet.name))", action: logout)
+                    Button("\(Brand.shared.account)에서 로그아웃 (\(fleet.name))", action: logout)
                 }
                 Divider()
-                Button("카사런처 끝내기", action: quit)
+                Button("\(Brand.shared.name) 끝내기", action: quit)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 13, weight: .semibold))

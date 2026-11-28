@@ -1,5 +1,11 @@
 const std = @import("std");
 
+/// 빌드에 박는 것들 — 앱 목록과 브랜드.
+fn embed(b: *std.Build, m: *std.Build.Module) void {
+    m.addAnonymousImport("catalog.json", .{ .root_source_file = b.path("catalog/catalog.json") });
+    m.addAnonymousImport("brand.json", .{ .root_source_file = b.path("brand/brand.json") });
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -10,7 +16,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
-    core.addAnonymousImport("catalog.json", .{ .root_source_file = b.path("catalog/catalog.json") });
+    embed(b, core);
 
     const cli = b.addExecutable(.{
         .name = "kasalauncher-cli",
@@ -21,7 +27,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
-    cli.root_module.addAnonymousImport("catalog.json", .{ .root_source_file = b.path("catalog/catalog.json") });
+    embed(b, cli.root_module);
     b.installArtifact(cli);
 
     const lib = b.addLibrary(.{
@@ -34,7 +40,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
-    lib.root_module.addAnonymousImport("catalog.json", .{ .root_source_file = b.path("catalog/catalog.json") });
+    embed(b, lib.root_module);
     // Swift 링커는 Zig 의 런타임 함수(f128 등)를 모른다 — 라이브러리에 같이 싣는다.
     lib.bundle_compiler_rt = true;
     b.installArtifact(lib);
@@ -51,8 +57,11 @@ pub fn build(b: *std.Build) void {
         });
         gui.subsystem = .windows;
         gui.root_module.addWin32ResourceFile(.{ .file = b.path("windows/app.rc") });
-        gui.root_module.addAnonymousImport("catalog.json", .{ .root_source_file = b.path("catalog/catalog.json") });
-        for ([_][]const u8{ "user32", "gdi32", "gdiplus", "dwmapi", "shell32", "advapi32" }) |lib_name| gui.root_module.linkSystemLibrary(lib_name, .{});
+        embed(b, gui.root_module);
+        for ([_][]const u8{ "google-48.png", "github-48.png", "github-white-48.png" }) |png| {
+            gui.root_module.addAnonymousImport(png, .{ .root_source_file = b.path(b.fmt("brand/providers/{s}", .{png})) });
+        }
+        for ([_][]const u8{ "user32", "gdi32", "gdiplus", "dwmapi", "shell32", "advapi32", "shlwapi" }) |lib_name| gui.root_module.linkSystemLibrary(lib_name, .{});
         b.installArtifact(gui);
     }
 
@@ -63,13 +72,13 @@ pub fn build(b: *std.Build) void {
     const tests = b.addTest(.{ .root_module = core });
     const test_step = b.step("test", "코어 시험");
     test_step.dependOn(&b.addRunArtifact(tests).step);
-    for ([_][]const u8{ "src/catalog.zig", "src/github.zig", "src/fleet.zig", "src/channel.zig" }) |file| {
+    for ([_][]const u8{ "src/catalog.zig", "src/github.zig", "src/fleet.zig", "src/channel.zig", "src/brand.zig" }) |file| {
         const t = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = target,
             .optimize = optimize,
         }) });
-        t.root_module.addAnonymousImport("catalog.json", .{ .root_source_file = b.path("catalog/catalog.json") });
+        embed(b, t.root_module);
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 }

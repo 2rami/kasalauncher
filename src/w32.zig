@@ -244,3 +244,15 @@ pub extern "gdiplus" fn GdipGetImageGraphicsContext(*GpBitmap, *?*GpGraphics) ca
 pub extern "gdiplus" fn GdipCreateHICONFromBitmap(*GpBitmap, *?HICON) callconv(.winapi) i32;
 pub extern "gdiplus" fn GdipDisposeImage(*GpBitmap) callconv(.winapi) i32;
 pub const PixelFormat32bppARGB = 0x26200A;
+
+/// COM IStream — 쓰는 것은 Release 하나라 앞 세 칸만 둔다.
+pub const IStream = extern struct {
+    vtbl: *const extern struct {
+        QueryInterface: *const anyopaque,
+        AddRef: *const anyopaque,
+        Release: *const fn (*IStream) callconv(.winapi) u32,
+    },
+};
+pub extern "shlwapi" fn SHCreateMemStream(?[*]const u8, u32) callconv(.winapi) ?*IStream;
+pub extern "gdiplus" fn GdipCreateBitmapFromStream(*IStream, *?*GpBitmap) callconv(.winapi) i32;
+pub extern "gdiplus" fn GdipDrawImageRect(*GpGraphics, *GpBitmap, f32, f32, f32, f32) callconv(.winapi) i32;

@@ -1,11 +1,15 @@
 import AppKit
 import SwiftUI
 
-/// 카사 앱 공통의 Cloud OS 토큰(카사텀 `docs/design.md` A안) — 조작부 6, 판 10, 강조 #2F6FD4.
+/// 색은 브랜드(`brand/brand.json`)에서, 모서리·폭은 카사 앱 공통 Cloud OS 토큰(카사텀 `docs/design.md` A안 — 조작부 6, 판 10).
+/// 판 바탕과 카드는 흐린 창 위의 반투명 겹이라 브랜드의 불투명 색 대신 흰빛 겹으로 둔다.
 enum Theme {
-    static let accent = dynamic(light: 0x2F6FD4, dark: 0x5B8FE8)
-    static let text = dynamic(light: 0x24344D, dark: 0xE8EEF5)
-    static let subtext = dynamic(light: 0x667790, dark: 0x9BAAB8)
+    static let accent = Brand.shared.color("accent")
+    static let text = Brand.shared.color("text")
+    static let subtext = Brand.shared.color("subtext")
+    static let button = Brand.shared.color("button")
+    static let markTop = Brand.shared.color("mark_top")
+    static let markBottom = Brand.shared.color("mark_bottom")
     static let card = Color(nsColor: NSColor(name: nil) { a in
         a.isDark ? NSColor.white.withAlphaComponent(0.06) : NSColor.white.withAlphaComponent(0.72)
     })
@@ -15,12 +19,12 @@ enum Theme {
     static let hairline = Color(nsColor: NSColor(name: nil) { a in
         a.isDark ? NSColor.white.withAlphaComponent(0.08) : NSColor(hex: 0x24344D).withAlphaComponent(0.08)
     })
-    /// 흐린 바탕 위에 한 겹 — Cloud OS 바탕색 쪽으로 기울인다.
+    /// 흐린 바탕 위에 한 겹 — 브랜드 바탕색 쪽으로 기울인다.
     static let wash = Color(nsColor: NSColor(name: nil) { a in
-        a.isDark ? NSColor(hex: 0x161A20).withAlphaComponent(0.35) : NSColor(hex: 0xEAF0F8).withAlphaComponent(0.55)
+        Brand.shared.nsColor("background").resolved(for: a).withAlphaComponent(a.isDark ? 0.35 : 0.55)
     })
-    static let good = dynamic(light: 0x2E9E6B, dark: 0x5FCB97)
-    static let warn = dynamic(light: 0xC2522D, dark: 0xF08A63)
+    static let good = Brand.shared.color("good")
+    static let warn = Brand.shared.color("warn")
 
     static let panelRadius: CGFloat = 12
     static let cardRadius: CGFloat = 10
@@ -39,8 +43,14 @@ enum Theme {
         }
     }
 
-    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { $0.isDark ? NSColor(hex: dark) : NSColor(hex: light) })
+}
+
+extension NSColor {
+    /// 동적 색을 주어진 모양(밝은·어두운 판)으로 푼다.
+    func resolved(for appearance: NSAppearance) -> NSColor {
+        var out = self
+        appearance.performAsCurrentDrawingAppearance { out = self.usingColorSpace(.sRGB) ?? self }
+        return out
     }
 }
 

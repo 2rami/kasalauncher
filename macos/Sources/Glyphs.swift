@@ -67,14 +67,14 @@ struct MarkTile: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(LinearGradient(colors: [Color(hex: 0x4A8AF0), Color(hex: 0x2356B8)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .fill(LinearGradient(colors: [Theme.markTop, Theme.markBottom], startPoint: .topLeading, endPoint: .bottomTrailing))
             MarkShape(inset: 0.24, lineWidth: 0.075)
                 .fill(.white)
         }
         .frame(width: size, height: size)
         .background(
             RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(Color(hex: 0x2356B8).opacity(0.30))
+                .fill(Theme.markBottom.opacity(0.30))
                 .offset(y: 1.5)
                 .blur(radius: 2)
         )

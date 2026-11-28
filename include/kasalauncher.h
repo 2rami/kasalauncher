@@ -23,6 +23,8 @@ int kl_install_everywhere(kl_engine *engine);
 /* Free the returned string with kl_free. */
 char *kl_state_json(kl_engine *engine);
 void kl_free(char *text);
+/* Brand JSON (name, colors, copy) baked into the build. Static; do not free. */
+const char *kl_brand_json(void);
 
 #ifdef __cplusplus
 }

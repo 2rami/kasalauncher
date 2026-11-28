@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.image = Mark.menuBarImage(badge: false)
         statusItem.button?.target = self
         statusItem.button?.action = #selector(toggle)
-        statusItem.button?.toolTip = "카사런처"
+        statusItem.button?.toolTip = Brand.shared.name
         panel = LauncherPanel(content: PanelView(launcher: launcher))
 
         badgeTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateBadge() {
         let badge = !launcher.state.updates.isEmpty
         statusItem.button?.image = Mark.menuBarImage(badge: badge)
-        statusItem.button?.toolTip = badge ? "카사런처 · 업데이트 \(launcher.state.updates.count)개" : "카사런처"
+        statusItem.button?.toolTip = badge ? "\(Brand.shared.name) · 업데이트 \(launcher.state.updates.count)개" : Brand.shared.name
     }
 
     @objc private func toggle() {

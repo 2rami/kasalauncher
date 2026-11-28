@@ -18,6 +18,9 @@ swiftc -O -target arm64-apple-macos14 \
   macos/Sources/*.swift zig-out/lib/libkasalauncher.a \
   -o "$APP/Contents/MacOS/KasaLauncher"
 
+# 로그인 단추 로고는 회사 공식 SVG 를 그대로 싣는다(brand/README.md).
+cp brand/providers/google.svg brand/providers/github.svg "$APP/Contents/Resources/"
+
 ICON_DIR=$(mktemp -d "${TMPDIR:-/tmp}/kasalauncher-icon.XXXXXX")
 swift macos/make-icon.swift "$ICON_DIR/AppIcon.iconset"
 iconutil -c icns "$ICON_DIR/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"

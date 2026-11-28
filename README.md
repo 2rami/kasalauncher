@@ -19,6 +19,7 @@
 | `macos/` | Swift 메뉴 막대 화면과 앱 묶기 |
 | `src/winui.zig` | Windows 화면(Win32 + GDI+) |
 | `catalog/catalog.json` | 런처가 아는 앱과 OS 별 설치 파일 규칙 |
+| `brand/` | 이름·색·문구 한 벌(`brand.json`)과 로그인 단추 로고. 맥·Windows 화면과 브라우저 로그인 완료 페이지(`src/callback.html`)가 같이 쓴다 |
 
 실행 중인 앱은 바꿔 넣지 않는다. 받아 둔 뒤 그 앱이 꺼지면 설치한다.
 

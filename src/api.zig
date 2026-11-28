@@ -5,6 +5,7 @@ const Io = std.Io;
 const engine = @import("engine.zig");
 const fleet = @import("fleet.zig");
 const platform = @import("platform.zig");
+const brand = @import("brand.zig");
 
 const gpa = std.heap.c_allocator;
 
@@ -111,6 +112,11 @@ export fn kl_state_json(h: *Handle) ?[*:0]u8 {
     const out = gpa.allocSentinel(u8, json.len, 0) catch return null;
     @memcpy(out, json);
     return out.ptr;
+}
+
+/// 빌드에 박힌 브랜드(이름·색·문구) 원문. 놓지 않는다.
+export fn kl_brand_json() [*:0]const u8 {
+    return brand.json;
 }
 
 export fn kl_free(s: ?[*:0]u8) void {

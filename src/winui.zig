@@ -6,6 +6,7 @@ const w = @import("w32.zig");
 const engine = @import("engine.zig");
 const fleet = @import("fleet.zig");
 const platform = @import("platform.zig");
+const brand = @import("brand.zig");
 
 const L = std.unicode.utf8ToUtf16LeStringLiteral;
 const class_name = L("KasaLauncherPanel");
@@ -145,7 +146,7 @@ const StateView = struct {
     }
 };
 
-/// Cloud OS 토큰(카사텀 `docs/design.md` A안). 어두운 판은 B안의 바탕에 A안의 강조를 밝힌 것.
+/// 색은 브랜드(`brand/brand.json`)의 [밝은, 어두운] 쌍에서. 옅은 겹(강조·경고 바탕, 구분선)은 그 색에 투명도를 얹어 만든다.
 const Palette = struct {
     bg: u32,
     card: u32,
@@ -159,35 +160,41 @@ const Palette = struct {
     good: u32,
     warn: u32,
     warn_soft: u32,
+    button: u32,
+    mark_top: u32,
+    mark_bottom: u32,
 
-    const light: Palette = .{
-        .bg = 0xFFEAF0F8,
-        .card = 0xFFF8FAFD,
-        .card_hover = 0xFFFFFFFF,
-        .text = 0xFF24344D,
-        .sub = 0xFF667790,
-        .accent = 0xFF2F6FD4,
-        .accent_hover = 0xFF2A63BE,
-        .accent_soft = 0x1A2F6FD4,
-        .hairline = 0x1424344D,
-        .good = 0xFF2E9E6B,
-        .warn = 0xFFC2522D,
-        .warn_soft = 0x1AC2522D,
-    };
-    const dark: Palette = .{
-        .bg = 0xFF1B2027,
-        .card = 0xFF242A33,
-        .card_hover = 0xFF2C333E,
-        .text = 0xFFE8EEF5,
-        .sub = 0xFF9BAAB8,
-        .accent = 0xFF5B8FE8,
-        .accent_hover = 0xFF6E9CEC,
-        .accent_soft = 0x245B8FE8,
-        .hairline = 0x14FFFFFF,
-        .good = 0xFF5FCB97,
-        .warn = 0xFFF08A63,
-        .warn_soft = 0x1FF08A63,
-    };
+    fn from(look: brand.Brand, dark: bool) Palette {
+        const i: usize = if (dark) 1 else 0;
+        const c = look.colors;
+        const pick = struct {
+            fn of(pair: brand.Pair, at: usize) u32 {
+                return brand.argb(pair[at]) catch 0xFFFF00FF;
+            }
+        }.of;
+        const rgb = struct {
+            fn with(alpha: u32, color: u32) u32 {
+                return (alpha << 24) | (color & 0xFFFFFF);
+            }
+        }.with;
+        return .{
+            .bg = pick(c.background, i),
+            .card = pick(c.card, i),
+            .card_hover = pick(c.card_hover, i),
+            .text = pick(c.text, i),
+            .sub = pick(c.subtext, i),
+            .accent = pick(c.accent, i),
+            .accent_hover = pick(c.accent_hover, i),
+            .accent_soft = rgb(if (dark) 0x24 else 0x1A, pick(c.accent, i)),
+            .hairline = rgb(0x14, pick(c.text, i)),
+            .good = pick(c.good, i),
+            .warn = pick(c.warn, i),
+            .warn_soft = rgb(if (dark) 0x1F else 0x1A, pick(c.warn, i)),
+            .button = pick(c.button, i),
+            .mark_top = pick(c.mark_top, i),
+            .mark_bottom = pick(c.mark_bottom, i),
+        };
+    }
 };
 
 const Action = union(enum) { refresh, update_all, everywhere, install: usize, row: usize, menu, device_install: usize, login_google, login_github, cancel_login };
@@ -198,6 +205,14 @@ const Ui = struct {
     io: Io,
     eng: *engine.Engine,
     fleet: *fleet.Fleet,
+    look: brand.Brand,
+    palettes: [2]Palette,
+    /// 로그인 단추 로고 — Google, GitHub(밝은 판), GitHub(어두운 판).
+    logos: [3]?*w.GpBitmap = .{ null, null, null },
+    title_text: [:0]const u16 = L("런처"),
+    menu_open_text: [:0]const u16 = L("열기"),
+    menu_quit_text: [:0]const u16 = L("끝내기"),
+    menu_logout_text: [:0]const u16 = L("로그아웃"),
     hwnd: w.HWND = undefined,
     raw: []u8 = &.{},
     parsed: ?std.json.Parsed(StateView) = null,
@@ -221,7 +236,7 @@ const Ui = struct {
         return v * @as(f32, @floatFromInt(self.dpi)) / 96.0;
     }
     fn pal(self: *const Ui) Palette {
-        return if (self.dark) Palette.dark else Palette.light;
+        return self.palettes[if (self.dark) 1 else 0];
     }
     fn state(self: *const Ui) ?StateView {
         return if (self.parsed) |p| p.value else null;
@@ -261,7 +276,14 @@ pub fn main(init: std.process.Init) !void {
     try eng.start();
     try fl.start();
 
-    ui = .{ .gpa = gpa, .io = io, .eng = eng, .fleet = fl };
+    const look = try brand.parse(init.arena.allocator());
+    ui = .{ .gpa = gpa, .io = io, .eng = eng, .fleet = fl, .look = look, .palettes = .{ Palette.from(look, false), Palette.from(look, true) } };
+    const a = init.arena.allocator();
+    ui.title_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.name);
+    ui.menu_open_text = try std.unicode.utf8ToUtf16LeAllocZ(a, try std.fmt.allocPrint(a, "{s} 열기", .{look.name}));
+    ui.menu_quit_text = try std.unicode.utf8ToUtf16LeAllocZ(a, try std.fmt.allocPrint(a, "{s} 끝내기", .{look.name}));
+    ui.menu_logout_text = try std.unicode.utf8ToUtf16LeAllocZ(a, try std.fmt.allocPrint(a, "{s}에서 로그아웃", .{look.account}));
+    loadLogos();
     readTheme();
     const inst = w.GetModuleHandleW(null);
     _ = w.RegisterClassExW(&.{
@@ -271,7 +293,7 @@ pub fn main(init: std.process.Init) !void {
         .hCursor = w.LoadCursorW(null, w.IDC_ARROW),
         .lpszClassName = class_name,
     });
-    ui.hwnd = w.CreateWindowExW(w.WS_EX_TOOLWINDOW | w.WS_EX_TOPMOST, class_name, L("카사런처"), w.WS_POPUP, 0, 0, 372, 400, null, null, inst, null) orelse return error.NoWindow;
+    ui.hwnd = w.CreateWindowExW(w.WS_EX_TOOLWINDOW | w.WS_EX_TOPMOST, class_name, ui.title_text, w.WS_POPUP, 0, 0, 372, 400, null, null, inst, null) orelse return error.NoWindow;
     ui.dpi = w.GetDpiForWindow(ui.hwnd);
     _ = w.DwmSetWindowAttribute(ui.hwnd, w.DWMWA_WINDOW_CORNER_PREFERENCE, &w.DWMWCP_ROUND, 4);
     applyDarkFrame();
@@ -464,7 +486,7 @@ fn layoutHeight(st: ?StateView) f32 {
     return y + 10 + 22 + 12;
 }
 
-const signin_card_h = 12 + 17 + 9 + 26 + 12;
+const signin_card_h = 12 + 51 + 12 + 34 + 6 + 34 + 12;
 
 fn devicesHeight(fv: ?FleetView) f32 {
     const f = fv orelse return 0;
@@ -597,25 +619,25 @@ fn panelMenu() void {
         .{ .id = 1, .text = L("다시 확인") },
         .{ .id = 2, .text = L("로그인할 때 열기"), .checked = startsAtLogin() },
         .{ .id = 0, .text = null },
-        .{ .id = 5, .text = L("KASA 계정에서 로그아웃") },
+        .{ .id = 5, .text = ui.menu_logout_text },
         .{ .id = 0, .text = null },
-        .{ .id = 3, .text = L("카사런처 끝내기") },
+        .{ .id = 3, .text = ui.menu_quit_text },
     }));
     runMenuChoice(popupMenu(&.{
         .{ .id = 1, .text = L("다시 확인") },
         .{ .id = 2, .text = L("로그인할 때 열기"), .checked = startsAtLogin() },
         .{ .id = 0, .text = null },
-        .{ .id = 3, .text = L("카사런처 끝내기") },
+        .{ .id = 3, .text = ui.menu_quit_text },
     }));
 }
 
 fn trayMenu() void {
     runMenuChoice(popupMenu(&.{
-        .{ .id = 4, .text = L("카사런처 열기") },
+        .{ .id = 4, .text = ui.menu_open_text },
         .{ .id = 1, .text = L("다시 확인") },
         .{ .id = 2, .text = L("로그인할 때 열기"), .checked = startsAtLogin() },
         .{ .id = 0, .text = null },
-        .{ .id = 3, .text = L("카사런처 끝내기") },
+        .{ .id = 3, .text = ui.menu_quit_text },
     }));
 }
 
@@ -625,7 +647,7 @@ fn addTray() void {
     var nid: w.NOTIFYICONDATAW = .{ .hWnd = ui.hwnd, .uFlags = w.NIF_MESSAGE | w.NIF_ICON | w.NIF_TIP | w.NIF_SHOWTIP, .uCallbackMessage = tray_msg };
     ui.tray_badge = null;
     nid.hIcon = trayIcon(false);
-    setTip(&nid, "카사런처");
+    setTip(&nid, ui.look.name);
     ui.tray_added = w.Shell_NotifyIconW(w.NIM_ADD, &nid) != 0;
     nid.uVersion = 4;
     _ = w.Shell_NotifyIconW(w.NIM_SETVERSION, &nid);
@@ -645,7 +667,7 @@ fn refreshTray() void {
     var nid: w.NOTIFYICONDATAW = .{ .hWnd = ui.hwnd, .uFlags = w.NIF_ICON | w.NIF_TIP | w.NIF_SHOWTIP };
     nid.hIcon = trayIcon(badge);
     var tip: [64]u8 = undefined;
-    setTip(&nid, if (badge) std.fmt.bufPrint(&tip, "카사런처 · 업데이트 {d}개", .{n}) catch "카사런처" else "카사런처");
+    setTip(&nid, if (badge) std.fmt.bufPrint(&tip, "{s} · 업데이트 {d}개", .{ ui.look.name, n }) catch ui.look.name else ui.look.name);
     _ = w.Shell_NotifyIconW(w.NIM_MODIFY, &nid);
     ui.tray_badge = badge;
 }
@@ -691,6 +713,7 @@ const Fonts = struct {
     small: *w.GpFont,
     small_bold: *w.GpFont,
     tiny: *w.GpFont,
+    badge: *w.GpFont,
     pill: *w.GpFont,
     big: *w.GpFont,
 
@@ -705,6 +728,7 @@ const Fonts = struct {
             .small = font(family.?, 11.5, 0),
             .small_bold = font(family.?, 11.5, 1),
             .tiny = font(family.?, 11, 0),
+            .badge = font(family.?, 9, 1),
             .pill = font(family.?, 12, 1),
             .big = font(family.?, 17, 1),
         };
@@ -715,7 +739,7 @@ const Fonts = struct {
         return f.?;
     }
     fn deinit(f: Fonts) void {
-        inline for (.{ f.title, f.name, f.body, f.small, f.small_bold, f.tiny, f.pill, f.big }) |x| _ = w.GdipDeleteFont(x);
+        inline for (.{ f.title, f.name, f.body, f.small, f.small_bold, f.tiny, f.badge, f.pill, f.big }) |x| _ = w.GdipDeleteFont(x);
         _ = w.GdipDeleteFontFamily(f.family);
     }
 };
@@ -766,7 +790,7 @@ fn drawPanel(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, width_px: f32) void {
     // 머리
     var y = ui.s(14);
     drawMarkTile(g, .{ .x = ui.s(16), .y = y, .w = ui.s(28), .h = ui.s(28) });
-    text(g, "카사런처", f.title, p.text, .{ .x = ui.s(54), .y = y - ui.s(2), .w = W - ui.s(110), .h = ui.s(20) }, .near);
+    text(g, ui.look.name, f.title, p.text, .{ .x = ui.s(54), .y = y - ui.s(2), .w = W - ui.s(110), .h = ui.s(20) }, .near);
     text(g, summary(st), f.body, p.sub, .{ .x = ui.s(54), .y = y + ui.s(16), .w = W - ui.s(110), .h = ui.s(16) }, .near);
     const refresh: w.RectF = .{ .x = W - ui.s(16 + 26), .y = y + ui.s(1), .w = ui.s(26), .h = ui.s(26) };
     const checking = if (st) |v| v.checking else true;
@@ -874,7 +898,7 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
         } else if (a.message.len > 0) {
             text(g, a.message, f.small, p.sub, detail_rect, .near);
         } else if (a.status == .locked) {
-            const line_text = if (a.installed) |v| std.fmt.bufPrint(&buf, "{s} · KASA 로그인하면 판을 확인해요", .{v}) catch v else "KASA 로그인하면 받을 수 있어요";
+            const line_text = if (a.installed) |v| std.fmt.bufPrint(&buf, "{s} · 로그인 필요", .{v}) catch v else "KASA 로그인하면 받을 수 있어요";
             text(g, line_text, f.small, p.sub, detail_rect, .near);
         } else if (a.status == .update_available and a.installed != null and a.latest != null) {
             const from_w = measure(g, a.installed.?, f.small);
@@ -902,7 +926,7 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
             .failed => if (a.latest != null) pillButton(g, f, pill, "다시", false, i),
             .up_to_date => drawCheck(g, .{ .x = pill.x + pill.w - ui.s(18), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.good),
             .unreleased => text(g, "준비 중", f.small, p.sub, pill, .far_middle),
-            .locked => text(g, "로그인 필요", f.small, p.sub, pill, .far_middle),
+            .locked => drawLock(g, .{ .x = pill.x + pill.w - ui.s(16), .y = pill.y + ui.s(6), .w = ui.s(12), .h = ui.s(14) }, p.sub),
             .unknown => text(g, "확인 못 함", f.small, p.sub, pill, .far_middle),
             else => {},
         },
@@ -911,11 +935,52 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
 
 // --- 내 기기 ---
 
+const logo_pngs = [3][]const u8{ @embedFile("google-48.png"), @embedFile("github-48.png"), @embedFile("github-white-48.png") };
+
+/// 로그인 단추 로고. 각 회사 공식 SVG 에서 구운 PNG(`brand/render-providers.swift`) — GDI+ 는 SVG 를 못 그린다.
+fn loadLogos() void {
+    for (logo_pngs, &ui.logos) |png, *slot| {
+        const stream = w.SHCreateMemStream(png.ptr, @intCast(png.len)) orelse continue;
+        defer _ = stream.vtbl.Release(stream);
+        var bmp: ?*w.GpBitmap = null;
+        if (w.GdipCreateBitmapFromStream(stream, &bmp) == 0) slot.* = bmp;
+    }
+}
+
+fn providerButton(g: *w.GpGraphics, f: Fonts, r: w.RectF, label: []const u8, logo: ?*w.GpBitmap, action: Action) void {
+    const p = ui.pal();
+    const hover = isHover(action);
+    fillRound(g, .{ .x = r.x, .y = r.y + ui.s(1), .w = r.w, .h = r.h }, ui.s(8), if (hover) 0x1A000000 else 0x0D000000);
+    fillRound(g, r, ui.s(8), p.button);
+    strokeRound(g, r, ui.s(8), ui.s(1), if (hover) (p.text & 0xFFFFFF) | 0x33000000 else p.hairline);
+    const label_w = measure(g, label, f.pill);
+    const logo_w = ui.s(16);
+    const gap = ui.s(9);
+    const x0 = r.x + (r.w - (logo_w + gap + label_w)) / 2;
+    if (logo) |bmp| _ = w.GdipDrawImageRect(g, bmp, x0, r.y + (r.h - logo_w) / 2, logo_w, logo_w);
+    text(g, label, f.pill, p.text, .{ .x = x0 + logo_w + gap, .y = r.y, .w = label_w + ui.s(4), .h = r.h }, .near_middle);
+    addHit(r, action);
+}
+
+fn accountChip(g: *w.GpGraphics, f: Fonts, name: []const u8, right: f32, y: f32) void {
+    const p = ui.pal();
+    const name_w = @min(measure(g, name, f.tiny), ui.s(170));
+    const d = ui.s(16);
+    const x = right - name_w - ui.s(5) - d;
+    const circle: w.RectF = .{ .x = x, .y = y + ui.s(1), .w = d, .h = d };
+    fillRoundGradient(g, circle, d / 2, p.mark_top, p.mark_bottom);
+    const first_len = if (name.len > 0) std.unicode.utf8ByteSequenceLength(name[0]) catch 1 else 0;
+    var initial_buf: [8]u8 = undefined;
+    const initial = std.ascii.upperString(&initial_buf, name[0..@min(first_len, name.len, initial_buf.len)]);
+    text(g, if (initial.len > 0) initial else "K", f.badge, 0xFFFFFFFF, circle, .center);
+    text(g, name, f.tiny, p.sub, .{ .x = x + d + ui.s(5), .y = y, .w = name_w + ui.s(2), .h = ui.s(18) }, .near_middle);
+}
+
 fn drawDevices(g: *w.GpGraphics, f: Fonts, fv: FleetView, top: f32, W: f32) f32 {
     const p = ui.pal();
     var y = top + ui.s(14);
     text(g, "내 기기", f.small_bold, p.sub, .{ .x = ui.s(16), .y = y, .w = ui.s(120), .h = ui.s(18) }, .near_middle);
-    text(g, if (fv.signedIn()) fv.name else "KASA 계정", f.tiny, p.sub, .{ .x = ui.s(140), .y = y, .w = W - ui.s(156), .h = ui.s(18) }, .far_middle);
+    if (fv.signedIn()) accountChip(g, f, fv.name, W - ui.s(16), y) else text(g, ui.look.account, f.tiny, p.sub, .{ .x = ui.s(140), .y = y, .w = W - ui.s(156), .h = ui.s(18) }, .far_middle);
     y += ui.s(18 + 6);
     const x = ui.s(10);
     const cw = W - ui.s(20);
@@ -938,17 +1003,21 @@ fn drawDevices(g: *w.GpGraphics, f: Fonts, fv: FleetView, top: f32, W: f32) f32 
         const r: w.RectF = .{ .x = x, .y = y, .w = cw, .h = ui.s(46) };
         fillRound(g, r, ui.s(10), p.card);
         drawSpinner(g, .{ .x = r.x + ui.s(13), .y = r.y + ui.s(15), .w = ui.s(16), .h = ui.s(16) }, p.accent);
-        text(g, "브라우저에서 로그인을 마쳐 주세요", f.body, p.text, .{ .x = r.x + ui.s(38), .y = r.y, .w = r.w - ui.s(120), .h = r.h }, .near_middle);
+        text(g, ui.look.copy.signing_in, f.body, p.text, .{ .x = r.x + ui.s(38), .y = r.y, .w = r.w - ui.s(120), .h = r.h }, .near_middle);
         textButton(g, f, .{ .x = r.x + r.w - ui.s(10 + 64), .y = r.y + ui.s(10), .w = ui.s(64), .h = ui.s(26) }, "취소", .cancel_login);
         y += ui.s(46);
     } else {
         const r: w.RectF = .{ .x = x, .y = y, .w = cw, .h = ui.s(signin_card_h) };
         fillRound(g, r, ui.s(10), p.card);
-        text(g, "로그인하면 다른 기기의 앱도 여기서 업데이트해요", f.small, p.sub, .{ .x = r.x + ui.s(12), .y = r.y + ui.s(12), .w = r.w - ui.s(24), .h = ui.s(17) }, .near);
-        const bw = (r.w - ui.s(24 + 6)) / 2;
-        const by = r.y + ui.s(12 + 17 + 9);
-        textButton(g, f, .{ .x = r.x + ui.s(12), .y = by, .w = bw, .h = ui.s(26) }, "Google로 로그인", .login_google);
-        textButton(g, f, .{ .x = r.x + ui.s(12) + bw + ui.s(6), .y = by, .w = bw, .h = ui.s(26) }, "GitHub로 로그인", .login_github);
+        drawMarkTile(g, .{ .x = r.x + ui.s(12), .y = r.y + ui.s(12), .w = ui.s(30), .h = ui.s(30) });
+        const tx = r.x + ui.s(53);
+        const tw = r.w - ui.s(53 + 12);
+        text(g, ui.look.copy.signin_title, f.name, p.text, .{ .x = tx, .y = r.y + ui.s(11), .w = tw, .h = ui.s(19) }, .near);
+        textWrapped(g, ui.look.copy.signin_body, f.small, p.sub, .{ .x = tx, .y = r.y + ui.s(31), .w = tw, .h = ui.s(34) });
+        const by = r.y + ui.s(12 + 51 + 12);
+        const dark_logo = if (ui.dark) ui.logos[2] else ui.logos[1];
+        providerButton(g, f, .{ .x = r.x + ui.s(12), .y = by, .w = r.w - ui.s(24), .h = ui.s(34) }, ui.look.copy.signin_google, ui.logos[0], .login_google);
+        providerButton(g, f, .{ .x = r.x + ui.s(12), .y = by + ui.s(40), .w = r.w - ui.s(24), .h = ui.s(34) }, ui.look.copy.signin_github, dark_logo, .login_github);
         y += r.h;
     }
 
@@ -1221,8 +1290,9 @@ fn drawMarkArrow(g: *w.GpGraphics, r: w.RectF, width: f32, color: u32) void {
 }
 
 fn drawMarkTile(g: *w.GpGraphics, r: w.RectF) void {
-    fillRound(g, .{ .x = r.x, .y = r.y + ui.s(1.5), .w = r.w, .h = r.h }, r.w * 0.28, 0x402356B8);
-    fillRoundGradient(g, r, r.w * 0.28, 0xFF4A8AF0, 0xFF2356B8);
+    const p = ui.pal();
+    fillRound(g, .{ .x = r.x, .y = r.y + ui.s(1.5), .w = r.w, .h = r.h }, r.w * 0.28, 0x40000000 | (p.mark_bottom & 0xFFFFFF));
+    fillRoundGradient(g, r, r.w * 0.28, p.mark_top, p.mark_bottom);
     const inner: w.RectF = .{ .x = r.x + r.w * 0.24, .y = r.y + r.h * 0.24, .w = r.w * 0.52, .h = r.h * 0.52 };
     drawMarkTiles(g, inner, r.w * 0.05, 0xFFFFFFFF);
     drawMarkArrow(g, inner, r.w * 0.075, 0xEBFFFFFF);
@@ -1289,6 +1359,20 @@ fn drawRefreshGlyph(g: *w.GpGraphics, r: w.RectF, color: u32) void {
     const ex = cx + c * @cos(ang);
     const ey = cy + c * @sin(ang);
     line(g, &.{ .{ .x = ex - ui.s(3.2), .y = ey - ui.s(1.2) }, .{ .x = ex, .y = ey }, .{ .x = ex + ui.s(0.6), .y = ey - ui.s(3.4) } }, ui.s(1.6), color);
+}
+
+fn drawLock(g: *w.GpGraphics, r: w.RectF, color: u32) void {
+    const body: w.RectF = .{ .x = r.x, .y = r.y + r.h * 0.42, .w = r.w, .h = r.h * 0.58 };
+    fillRound(g, body, r.w * 0.18, color);
+    var path: ?*w.GpPath = null;
+    _ = w.GdipCreatePath(0, &path);
+    defer _ = w.GdipDeletePath(path.?);
+    const inset = r.w * 0.2;
+    _ = w.GdipAddPathArc(path.?, r.x + inset, r.y, r.w - 2 * inset, r.h * 0.62, 180, 180);
+    var pen: ?*w.GpPen = null;
+    _ = w.GdipCreatePen1(color, r.w * 0.16, 2, &pen);
+    defer _ = w.GdipDeletePen(pen.?);
+    _ = w.GdipDrawPath(g, pen.?, path.?);
 }
 
 fn drawCheck(g: *w.GpGraphics, r: w.RectF, color: u32) void {
@@ -1377,6 +1461,20 @@ fn text(g: *w.GpGraphics, s: []const u8, font: *w.GpFont, color: u32, r: w.RectF
     };
     _ = w.GdipSetStringFormatAlign(fmt.?, h);
     _ = w.GdipSetStringFormatLineAlign(fmt.?, v);
+    var brush: ?*w.GpBrush = null;
+    _ = w.GdipCreateSolidFill(color, &brush);
+    defer _ = w.GdipDeleteBrush(brush.?);
+    _ = w.GdipDrawString(g, &buf, @intCast(n), font, &r, fmt.?, brush.?);
+}
+
+/// 줄을 넘기는 글 — 카드 설명처럼 두 줄까지 가는 곳.
+fn textWrapped(g: *w.GpGraphics, s: []const u8, font: *w.GpFont, color: u32, r: w.RectF) void {
+    var buf: [512]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(&buf, s) catch return;
+    var fmt: ?*w.GpStringFormat = null;
+    _ = w.GdipCreateStringFormat(0, 0, &fmt);
+    defer _ = w.GdipDeleteStringFormat(fmt.?);
+    _ = w.GdipSetStringFormatTrimming(fmt.?, 3);
     var brush: ?*w.GpBrush = null;
     _ = w.GdipCreateSolidFill(color, &brush);
     defer _ = w.GdipDeleteBrush(brush.?);

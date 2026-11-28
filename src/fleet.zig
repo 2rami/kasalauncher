@@ -13,6 +13,7 @@ const Io = std.Io;
 const engine = @import("engine.zig");
 const relay = @import("relay.zig");
 const platform = @import("platform.zig");
+const brand = @import("brand.zig");
 
 pub const default_gateway = "https://kasaterm.kasa.page";
 
@@ -54,6 +55,7 @@ pub const Fleet = struct {
     config_dir: []const u8,
     device_name: []const u8,
     machine_id: [32]u8 = undefined,
+    look: brand.Brand = undefined,
 
     mutex: Io.Mutex = .init,
     state: AccountState = .signed_out,
@@ -84,6 +86,7 @@ pub const Fleet = struct {
         f.gateway = try a.dupe(u8, std.mem.trimEnd(u8, options.gateway, "/"));
         f.config_dir = try a.dupe(u8, options.config_dir);
         f.device_name = try a.dupe(u8, options.device_name);
+        f.look = try brand.parse(a);
         Io.Dir.cwd().createDirPath(io, f.config_dir) catch {};
         try f.loadMachineId();
         f.loadSession();
@@ -555,7 +558,8 @@ pub const Fleet = struct {
         try platform.openUrl(f.gpa, f.io, s.authorization_url);
 
         var code: Text(512) = .{};
-        try f.awaitCallback(&server, state, &code);
+        const pages: Pages = .{ .done = try callbackPage(arena, f.look, true), .denied = try callbackPage(arena, f.look, false) };
+        try f.awaitCallback(&server, state, &code, pages);
 
         const token_body = try std.json.Stringify.valueAlloc(arena, .{
             .code = code.get(),
@@ -577,14 +581,14 @@ pub const Fleet = struct {
         return .{ .gateway = f.gateway, .account = d.account, .display_name = d.display_name, .device_id = d.device_id, .token = d.token };
     }
 
-    fn awaitCallback(f: *Fleet, server: *Io.net.Server, state: []const u8, code: *Text(512)) !void {
+    fn awaitCallback(f: *Fleet, server: *Io.net.Server, state: []const u8, code: *Text(512), pages: Pages) !void {
         const U = union(enum) {
             got: anyerror!void,
             stopped: anyerror!void,
         };
         var slots: [2]U = undefined;
         var sel: Io.Select(U) = .init(f.io, &slots);
-        try sel.concurrent(.got, acceptCallback, .{ f.io, server, state, code });
+        try sel.concurrent(.got, acceptCallback, .{ f.io, server, state, code, pages });
         sel.concurrent(.stopped, watchLogin, .{f}) catch |err| {
             sel.cancelDiscard();
             return err;
@@ -673,8 +677,10 @@ fn isHex(s: []const u8) bool {
     return true;
 }
 
+const Pages = struct { done: []const u8, denied: []const u8 };
+
 /// 브라우저가 돌아오는 127.0.0.1 한 곳. 자기 `state` 를 싣지 않은 방문(파비콘·남의 요청)은 404 로 넘기고 계속 기다린다.
-fn acceptCallback(io: Io, server: *Io.net.Server, state: []const u8, code: *Text(512)) anyerror!void {
+fn acceptCallback(io: Io, server: *Io.net.Server, state: []const u8, code: *Text(512), pages: Pages) anyerror!void {
     while (true) {
         const stream = try server.accept(io);
         defer stream.close(io);
@@ -689,13 +695,13 @@ fn acceptCallback(io: Io, server: *Io.net.Server, state: []const u8, code: *Text
         while (reader.interface.takeDelimiter('\n') catch null) |h| {
             if (std.mem.trim(u8, h, "\r").len == 0) break;
         }
-        var wbuf: [1024]u8 = undefined;
+        var wbuf: [4096]u8 = undefined;
         var writer = stream.writer(io, &wbuf);
         const outcome = parseCallback(line, state, code);
         const page = switch (outcome) {
             .ignored => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            .code => "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" ++ comptime page_html("카사런처에 로그인했어요", "이 창은 닫아도 돼요."),
-            .denied => "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" ++ comptime page_html("로그인하지 않았어요", "카사런처에서 다시 시도할 수 있어요."),
+            .code => pages.done,
+            .denied => pages.denied,
         };
         writer.interface.writeAll(page) catch {};
         writer.interface.flush() catch {};
@@ -707,10 +713,40 @@ fn acceptCallback(io: Io, server: *Io.net.Server, state: []const u8, code: *Text
     }
 }
 
-fn page_html(comptime title: []const u8, comptime body: []const u8) []const u8 {
-    return "<!doctype html><meta charset=utf-8><title>" ++ title ++ "</title>" ++
-        "<body style=\"font:16px -apple-system,'Segoe UI',sans-serif;display:grid;place-items:center;height:90vh;color:#2a2f3a\">" ++
-        "<div style=\"text-align:center\"><h2 style=\"font-weight:600\">" ++ title ++ "</h2><p style=\"color:#6b7280\">" ++ body ++ "</p></div>";
+const page_template = @embedFile("callback.html");
+
+/// 로그인 끝 페이지(HTTP 응답 통째) — 이름·색·문구는 브랜드에서, 표식은 화면의 머리 표식과 같은 그림.
+fn callbackPage(arena: std.mem.Allocator, look: brand.Brand, done: bool) ![]const u8 {
+    const c = look.colors;
+    const fills = [_][2][]const u8{
+        .{ "%name%", look.name },                      .{ "%account%", look.account },
+        .{ "%title%", if (done) look.copy.done_title else look.copy.denied_title },
+        .{ "%body%", if (done) look.copy.done_body else look.copy.denied_body },
+        .{ "%badge%", if (done) "ok" else "no" },
+        .{ "%bg0%", c.background[0] },                 .{ "%bg1%", c.background[1] },
+        .{ "%card0%", c.card[0] },                     .{ "%card1%", c.card[1] },
+        .{ "%text0%", c.text[0] },                     .{ "%text1%", c.text[1] },
+        .{ "%sub0%", c.subtext[0] },                   .{ "%sub1%", c.subtext[1] },
+        .{ "%accent0%", c.accent[0] },                 .{ "%accent1%", c.accent[1] },
+        .{ "%good0%", c.good[0] },                     .{ "%good1%", c.good[1] },
+        .{ "%warn0%", c.warn[0] },                     .{ "%warn1%", c.warn[1] },
+        .{ "%marktop%", c.mark_top[0] },               .{ "%markbottom%", c.mark_bottom[0] },
+    };
+    var html: []const u8 = page_template;
+    for (fills) |pair| html = try std.mem.replaceOwned(u8, arena, html, pair[0], try escapeHtml(arena, pair[1]));
+    return std.fmt.allocPrint(arena, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{s}", .{ html.len, html });
+}
+
+fn escapeHtml(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (text) |ch| switch (ch) {
+        '<' => try out.appendSlice(arena, "&lt;"),
+        '>' => try out.appendSlice(arena, "&gt;"),
+        '&' => try out.appendSlice(arena, "&amp;"),
+        '"' => try out.appendSlice(arena, "&quot;"),
+        else => try out.append(arena, ch),
+    };
+    return out.items;
 }
 
 const Callback = enum { ignored, code, denied };
@@ -794,4 +830,21 @@ test "callback keeps only its own state" {
     try std.testing.expectEqualStrings("a-b", code.get());
     try std.testing.expectEqual(Callback.denied, parseCallback("GET /oauth/callback?error=access_denied&state=s1 HTTP/1.1", "s1", &code));
     try std.testing.expectEqual(Callback.ignored, parseCallback("POST /oauth/callback?code=x&state=s1 HTTP/1.1", "s1", &code));
+}
+
+test "login result page fills every brand slot" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const look = try brand.parse(a);
+    for ([_]bool{ true, false }) |done| {
+        const page = try callbackPage(a, look, done);
+        try std.testing.expect(std.mem.startsWith(u8, page, "HTTP/1.1 200 OK\r\n"));
+        var slots = std.mem.tokenizeAny(u8, page, " ;:{}()<>\"'\n");
+        while (slots.next()) |word| if (word.len > 2 and word[0] == '%' and word[word.len - 1] == '%') {
+            std.debug.print("빈 자리 {s}\n", .{word});
+            return error.UnfilledSlot;
+        };
+        try std.testing.expect(std.mem.indexOf(u8, page, if (done) look.copy.done_title else look.copy.denied_title) != null);
+    }
 }
