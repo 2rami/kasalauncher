@@ -482,7 +482,7 @@ fn openApp(i: usize) void {
     const n = std.unicode.utf8ToUtf16Le(&buf, path) catch return;
     if (n >= buf.len) return;
     buf[n] = 0;
-    // 작업 폴더는 그 앱의 폴더 — 바로 가기처럼. 설치 폴더 기준으로 자원을 찾는 앱(카사스튜디오)은 런처 폴더에서 뜨면 바로 꺼졌다.
+    // 작업 폴더는 그 앱의 폴더 — 시작 메뉴 바로 가기와 같게. 안 주면 런처의 작업 폴더를 물려받아, 작업 폴더 기준으로 파일을 여는 앱이 엉뚱한 자리를 본다.
     var dir: [1024]u16 = undefined;
     const cut = std.mem.lastIndexOfScalar(u16, buf[0..n], '\\') orelse 0;
     @memcpy(dir[0..cut], buf[0..cut]);
