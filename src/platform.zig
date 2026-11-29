@@ -18,6 +18,7 @@ pub const Spec = struct {
     /// Windows 의 실행 파일 이름.
     exe: []const u8 = "",
     package: catalog.Package = .dmg,
+    per_user: bool = false,
     go_executable: ?[]const u8 = null,
     cli: ?[]const u8 = null,
     cli_dir: ?[]const u8 = null,
@@ -42,6 +43,7 @@ pub fn spec(app: catalog.App) ?Spec {
             .name = w.display_name,
             .exe = w.exe,
             .package = w.package,
+            .per_user = w.per_user,
             .cli = w.cli,
             .data_dir = w.data_dir,
             .folders = w.folders,

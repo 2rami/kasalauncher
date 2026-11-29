@@ -1,5 +1,5 @@
 //! Windows — 설치 목록(Uninstall 키)에서 판 읽기, 실행 파일 이름으로 돌고 있나 보기, MSI·zip 설치.
-//! 카사 앱의 MSI 는 컴퓨터 전체 설치라 msiexec 를 관리자 승인(UAC)으로 띄운다. zip 앱(카사브라우저)은 사용자 폴더에 풀어
+//! 컴퓨터 전체 MSI 는 msiexec 를 관리자 승인(UAC)으로, 사용자별 MSI 는 승인 없이 띄운다. zip 앱(카사브라우저)은 사용자 폴더에 풀어
 //! `BUILD.json` 이 적은 파일마다 SHA-256 을 맞춰 본 뒤 폴더째 바꿔 넣는다 — 그 묶음엔 코드 서명이 없어 이것이 마지막 문이다.
 const std = @import("std");
 const Io = std.Io;
@@ -266,7 +266,7 @@ pub fn deviceName(arena: std.mem.Allocator, io: Io) []const u8 {
 pub fn install(gpa: std.mem.Allocator, io: Io, s: platform.Spec, t: platform.Target) !void {
     return switch (s.package) {
         .zip => installZip(gpa, io, t.package, t.dest_dir),
-        else => installMsi(gpa, t.package),
+        else => installMsi(gpa, t.package, s.per_user),
     };
 }
 
@@ -380,8 +380,8 @@ fn verifyBuild(arena: std.mem.Allocator, io: Io, folder: []const u8) !void {
     }
 }
 
-/// 관리자 승인으로 `msiexec /i … /qn /norestart` 를 띄우고 끝날 때까지 기다린다.
-fn installMsi(gpa: std.mem.Allocator, msi: []const u8) !void {
+/// `msiexec /i … /qn /norestart` 를 띄우고 끝날 때까지 기다린다. 컴퓨터 전체 설치면 관리자 승인으로.
+fn installMsi(gpa: std.mem.Allocator, msi: []const u8, per_user: bool) !void {
     if (std.mem.indexOfScalar(u8, msi, '"') != null) return error.InvalidPath;
     const params = try std.fmt.allocPrint(gpa, "/i \"{s}\" /qn /norestart", .{msi});
     defer gpa.free(params);
@@ -389,7 +389,7 @@ fn installMsi(gpa: std.mem.Allocator, msi: []const u8) !void {
     defer gpa.free(params16);
     var info: SHELLEXECUTEINFOW = .{
         .fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        .lpVerb = std.unicode.utf8ToUtf16LeStringLiteral("runas"),
+        .lpVerb = if (per_user) null else std.unicode.utf8ToUtf16LeStringLiteral("runas"),
         .lpFile = std.unicode.utf8ToUtf16LeStringLiteral("msiexec.exe"),
         .lpParameters = params16,
     };

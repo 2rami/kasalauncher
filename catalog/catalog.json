@@ -101,12 +101,13 @@
       "prerelease": false,
       "macos": {
         "asset": "KasaStudio-*-macos-arm64.dmg",
-        "bundle": "Kasa Studio.app"
+        "bundle": "Kasa Studio Native.app"
       },
       "windows": {
         "asset": "KasaStudio-*-windows-x86_64.msi",
         "display_name": "Kasa Studio",
-        "exe": "KasaStudio.exe"
+        "exe": "KasaStudio.exe",
+        "per_user": true
       }
     }
   ]

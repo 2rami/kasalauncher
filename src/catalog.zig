@@ -31,6 +31,8 @@ pub const Windows = struct {
     /// 설치 폴더 안의 실행 파일(`bin\\app.exe` 처럼 폴더 안쪽 경로도 된다). 돌고 있나 볼 때는 파일 이름만 쓴다.
     exe: []const u8,
     package: Package = .msi,
+    /// 사용자별 MSI(`%LOCALAPPDATA%` 아래 설치) — 관리자 승인 없이 msiexec 를 띄운다. 승인으로 띄우면 다른 관리자 계정의 프로필에 깔릴 수 있다.
+    per_user: bool = false,
     /// zip 앱이 깔려 있을 수 있는 폴더들(`%LOCALAPPDATA%` 같은 환경 변수를 쓴다). 새로 깔 때는 첫 번째.
     folders: []const []const u8 = &.{},
     /// zip 에 같이 든 명령줄 도구(설치 폴더 안).
