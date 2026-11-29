@@ -482,7 +482,12 @@ fn openApp(i: usize) void {
     const n = std.unicode.utf8ToUtf16Le(&buf, path) catch return;
     if (n >= buf.len) return;
     buf[n] = 0;
-    _ = w.ShellExecuteW(null, L("open"), buf[0..n :0], null, null, 1);
+    // 작업 폴더는 그 앱의 폴더 — 바로 가기처럼. 설치 폴더 기준으로 자원을 찾는 앱(카사스튜디오)은 런처 폴더에서 뜨면 바로 꺼졌다.
+    var dir: [1024]u16 = undefined;
+    const cut = std.mem.lastIndexOfScalar(u16, buf[0..n], '\\') orelse 0;
+    @memcpy(dir[0..cut], buf[0..cut]);
+    dir[cut] = 0;
+    _ = w.ShellExecuteW(null, L("open"), buf[0..n :0], null, if (cut > 0) dir[0..cut :0] else null, 1);
     hide();
 }
 
