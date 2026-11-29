@@ -332,10 +332,11 @@ pub const Engine = struct {
             platform.ensureUpdateConfig(e.gpa, e.io, e.home, sp, creds.?.url, creds.?.token) catch {};
         }
 
-        const work_dir = std.fmt.allocPrint(arena, "{s}/work/{s}", .{ e.cache_dir, app.id }) catch return e.finish(i, error.OutOfMemory);
-        const downloads = std.fmt.allocPrint(arena, "{s}/downloads", .{e.cache_dir}) catch return e.finish(i, error.OutOfMemory);
+        // 그 OS 의 구분자로 잇는다 — Windows 에서 `…\KasaLauncher/downloads/x.msi` 처럼 섞이면 msiexec 가 꾸러미를 못 연다.
+        const work_dir = std.fs.path.join(arena, &.{ e.cache_dir, "work", app.id }) catch return e.finish(i, error.OutOfMemory);
+        const downloads = std.fs.path.join(arena, &.{ e.cache_dir, "downloads" }) catch return e.finish(i, error.OutOfMemory);
         Io.Dir.cwd().createDirPath(e.io, downloads) catch |err| return e.finish(i, err);
-        const package = std.fmt.allocPrint(arena, "{s}/{s}", .{ downloads, asset_name }) catch return e.finish(i, error.OutOfMemory);
+        const package = std.fs.path.join(arena, &.{ downloads, asset_name }) catch return e.finish(i, error.OutOfMemory);
         download.fetchVerified(e.gpa, e.io, url, if (creds) |c| c.token else null, package, digest, &st.progress) catch |err| return e.finish(i, err);
 
         if (platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
