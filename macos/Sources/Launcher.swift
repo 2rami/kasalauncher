@@ -3,7 +3,7 @@ import Observation
 
 struct AppItem: Decodable, Identifiable, Equatable {
     enum Status: String, Decodable {
-        case checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed, locked
+        case checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed
     }
     enum Phase: String, Decodable {
         case idle, queued, waiting_quit, downloading, verifying, installing

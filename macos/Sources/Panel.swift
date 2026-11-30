@@ -192,11 +192,6 @@ private struct AppRow: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.subtext)
                     .lineLimit(1)
-            } else if item.status == .locked {
-                Text(item.installed.map { T("locked_installed", $0) } ?? T("locked"))
-                    .font(.system(size: 11.5).monospacedDigit())
-                    .foregroundStyle(Theme.subtext)
-                    .lineLimit(1)
             } else if item.status == .update_available, let from = item.installed, let to = item.latest {
                 HStack(spacing: 4) {
                     Text(from)
@@ -257,12 +252,6 @@ private struct RowAction: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.subtext)
                 .frame(width: 64, alignment: .trailing)
-        case (.locked, _):
-            Image(systemName: "lock.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.subtext)
-                .frame(width: 64, alignment: .trailing)
-                .help(T("locked_help", Brand.shared.account))
         case (.unreleased, _):
             Text(T("coming_soon"))
                 .font(.system(size: 11.5, weight: .medium))

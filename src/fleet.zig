@@ -43,7 +43,6 @@ const Session = struct {
 };
 
 const login_timeout_ms = 5 * 60 * 1000;
-const channels_every_ms = 30 * 60 * 1000;
 const heartbeat_ms = 60 * 1000;
 
 pub const Fleet = struct {
@@ -281,9 +280,6 @@ pub const Fleet = struct {
         hash: u64 = 0,
         at_ms: i64 = 0,
         epoch: ?u64 = null,
-        /// 창구 열쇠를 받은 로그인과 그 때. 로그인이 바뀌거나 30분이 지나면 다시 받는다.
-        channels_epoch: ?u64 = null,
-        channels_at_ms: i64 = 0,
     };
 
     fn reportOnce(f: *Fleet, client: *std.http.Client, sent: *Sent) !void {
@@ -312,17 +308,7 @@ pub const Fleet = struct {
             .json = "{}",
         }) catch |err| if (err == error.Canceled) return err;
         if (wanted_login) |provider| return f.login(arena, client, provider);
-        if (!signed_in) {
-            if (sent.channels_epoch != null) {
-                _ = f.eng.setChannels(&.{});
-                sent.channels_epoch = null;
-            }
-            return;
-        }
-        const now_ms = Io.Timestamp.now(f.io, .awake).toMilliseconds();
-        if (sent.channels_epoch != epoch or now_ms - sent.channels_at_ms > channels_every_ms) {
-            if (try f.fetchChannels(arena, client, token, epoch)) sent.* = .{ .hash = sent.hash, .at_ms = sent.at_ms, .epoch = sent.epoch, .channels_epoch = epoch, .channels_at_ms = now_ms };
-        }
+        if (!signed_in) return;
 
         for (outbox[0..out_n]) |o| {
             const body = if (o.app.len > 0)
@@ -365,35 +351,6 @@ pub const Fleet = struct {
             .unauthorized => f.signOutIf(epoch, f.look.t("sign_in_again")),
             else => {},
         }
-    }
-
-    /// 관문이 이 계정에 준 업데이트 창구를 엔진에 넘긴다. 다시 물어도 되는 실패면 거짓.
-    fn fetchChannels(f: *Fleet, arena: std.mem.Allocator, client: *std.http.Client, token: []const u8, epoch: u64) !bool {
-        const reply = relay.call(arena, client, .{ .url = try f.endpoint(arena, "/relay/launcher/channels"), .token = token }) catch |err| {
-            if (err == error.Canceled) return err;
-            return false;
-        };
-        switch (reply.status) {
-            .ok => {},
-            .unauthorized => {
-                f.signOutIf(epoch, f.look.t("sign_in_again"));
-                return false;
-            },
-            // 창구 길을 모르는 옛 관문 — 창구 앱만 잠근 채로 둔다.
-            .not_found => return true,
-            else => return false,
-        }
-        const Grant = struct { url: []const u8, token: []const u8 };
-        const Body = struct { channels: std.json.ArrayHashMap(Grant) = .{} };
-        const body = std.json.parseFromSliceLeaky(Body, arena, reply.body, .{ .ignore_unknown_fields = true }) catch return false;
-        var list: std.ArrayList(engine.ChannelGrant) = .empty;
-        var it = body.channels.map.iterator();
-        while (it.next()) |entry| {
-            if (!std.mem.startsWith(u8, entry.value_ptr.url, "https://")) continue;
-            try list.append(arena, .{ .name = entry.key_ptr.*, .url = std.mem.trimEnd(u8, entry.value_ptr.url, "/"), .token = entry.value_ptr.token });
-        }
-        _ = f.eng.setChannels(list.items);
-        return true;
     }
 
     fn setMessage(f: *Fleet, epoch: u64, text: []const u8) void {

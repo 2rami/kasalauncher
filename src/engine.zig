@@ -11,8 +11,8 @@ const channel = @import("channel.zig");
 const brand = @import("brand.zig");
 const builtin = @import("builtin");
 
-/// `unknown` 은 최신 판을 아직 한 번도 못 읽은 것, `failed` 는 설치가 실패한 것, `locked` 는 창구 앱인데 이 계정이 창구 열쇠를 못 받은 것이다.
-pub const Status = enum { checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed, locked };
+/// `unknown` 은 최신 판을 아직 한 번도 못 읽은 것, `failed` 는 설치가 실패한 것이다.
+pub const Status = enum { checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed };
 pub const Phase = enum { idle, queued, waiting_quit, downloading, verifying, installing };
 
 pub fn Text(comptime n: usize) type {
@@ -65,9 +65,6 @@ pub const Engine = struct {
     default_dest: []const u8,
     cache_dir: []const u8,
     home: []const u8,
-    /// 관문이 이 계정에 준 업데이트 창구(`fleet.zig` 가 채운다).
-    channels: [4]ChannelSlot = undefined,
-    channel_count: usize = 0,
 
     mutex: Io.Mutex = .init,
     checking: bool = false,
@@ -129,40 +126,6 @@ pub const Engine = struct {
         if (e.worker) |*w| w.await(e.io);
         e.arena.deinit();
         e.gpa.destroy(e);
-    }
-
-    /// 관문이 준 창구로 바꾼다. 바뀌었으면 참 — 다시 확인할 때다.
-    pub fn setChannels(e: *Engine, list: []const ChannelGrant) bool {
-        e.mutex.lockUncancelable(e.io);
-        defer e.mutex.unlock(e.io);
-        var next: [4]ChannelSlot = undefined;
-        var n: usize = 0;
-        for (list) |g| {
-            if (n == next.len) break;
-            next[n] = .{};
-            next[n].name.set(g.name);
-            next[n].url.set(g.url);
-            next[n].token.set(g.token);
-            n += 1;
-        }
-        var same = n == e.channel_count;
-        if (same) for (next[0..n], e.channels[0..n]) |x, y| {
-            if (!std.mem.eql(u8, x.name.get(), y.name.get()) or !std.mem.eql(u8, x.url.get(), y.url.get()) or !std.mem.eql(u8, x.token.get(), y.token.get())) same = false;
-        };
-        e.channels = next;
-        e.channel_count = n;
-        if (!same) e.refresh_wanted = true;
-        return !same;
-    }
-
-    /// 창구 열쇠를 잠금 밖에서 쓰도록 `arena` 에 복사해 준다.
-    fn channelCreds(e: *Engine, arena: std.mem.Allocator, name: []const u8) ?channel.Creds {
-        e.mutex.lockUncancelable(e.io);
-        defer e.mutex.unlock(e.io);
-        for (e.channels[0..e.channel_count]) |c| if (std.mem.eql(u8, c.name.get(), name)) {
-            return .{ .url = arena.dupe(u8, c.url.get()) catch return null, .token = arena.dupe(u8, c.token.get()) catch return null };
-        };
-        return null;
     }
 
     pub fn requestRefresh(e: *Engine) void {
@@ -248,15 +211,12 @@ pub const Engine = struct {
             const installed = if (s) |sp| platform.findInstalled(arena, e.io, e.dirs, sp) else null;
             var latest: ?github.Latest = null;
             var failure: ?anyerror = null;
-            var locked = false;
             if (s) |sp| {
-                if (app.channel) |name| {
-                    if (e.channelCreds(arena, name)) |creds| {
-                        latest = channel.fetchLatest(arena, &client, creds, sp.asset) catch |err| blk: {
-                            failure = err;
-                            break :blk null;
-                        };
-                    } else locked = true;
+                if (app.channel) |base| {
+                    latest = channel.fetchLatest(arena, &client, base, sp.asset) catch |err| blk: {
+                        failure = err;
+                        break :blk null;
+                    };
                 } else if (github.fetchReleases(arena, &client, app.repo, e.cache_dir)) |got| {
                     latest = github.pickLatest(got.releases, app, sp.asset);
                     if (got.stale) failure = error.RateLimited;
@@ -282,8 +242,6 @@ pub const Engine = struct {
             }
             st.status = if (s == null)
                 .unsupported
-            else if (locked)
-                .locked
             else if (failure != null and st.latest.len == 0)
                 .unknown
             else if (st.latest.len == 0)
@@ -311,7 +269,6 @@ pub const Engine = struct {
         const arena = arena_state.allocator();
         const app = e.cat.apps[i];
         const sp = platform.spec(app) orelse return e.finish(i, error.UnsupportedPlatform);
-        const creds: ?channel.Creds = if (app.channel) |name| e.channelCreds(arena, name) orelse return e.finish(i, error.ChannelDenied) else null;
 
         e.mutex.lockUncancelable(e.io);
         const st = &e.apps[i];
@@ -324,12 +281,9 @@ pub const Engine = struct {
         const dest_dir = if (installed_dir.len > 0) installed_dir else platform.freshDest(arena, e.dirs, sp, e.default_dest) catch |err| return e.finish(i, err);
 
         // 스스로 업데이트하는 앱이 돌고 있으면 바꿔 끼우지 않고 깨우기만 한다 — 앱의 바꿔 끼우기 도우미와 둘이 같은 폴더를 다투지 않게.
-        if (creds != null and installed_dir.len > 0 and platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
-            if (platform.hasUpdateConfig(e.io, e.home, sp)) {
-                platform.askSelfUpdate(e.gpa, e.io, e.home, dest_dir, sp) catch |err| return e.finish(i, err);
-                return e.note(i, e.look.t("self_update_note"));
-            }
-            platform.ensureUpdateConfig(e.gpa, e.io, e.home, sp, creds.?.url, creds.?.token) catch {};
+        // 스스로 못 하는 옛 판이면 거절하니, 그때는 받아 두고 꺼지기를 기다린다.
+        if (app.channel != null and installed_dir.len > 0 and platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
+            if (platform.askSelfUpdate(e.gpa, e.io, e.home, dest_dir, sp)) |_| return e.note(i, e.look.t("self_update_note")) else |_| {}
         }
 
         // 그 OS 의 구분자로 잇는다 — Windows 에서 `…\KasaLauncher/downloads/x.msi` 처럼 섞이면 msiexec 가 꾸러미를 못 연다.
@@ -337,7 +291,7 @@ pub const Engine = struct {
         const downloads = std.fs.path.join(arena, &.{ e.cache_dir, "downloads" }) catch return e.finish(i, error.OutOfMemory);
         Io.Dir.cwd().createDirPath(e.io, downloads) catch |err| return e.finish(i, err);
         const package = std.fs.path.join(arena, &.{ downloads, asset_name }) catch return e.finish(i, error.OutOfMemory);
-        download.fetchVerified(e.gpa, e.io, url, if (creds) |c| c.token else null, package, digest, &st.progress) catch |err| return e.finish(i, err);
+        download.fetchVerified(e.gpa, e.io, url, package, digest, &st.progress) catch |err| return e.finish(i, err);
 
         if (platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
             e.mutex.lockUncancelable(e.io);
@@ -348,7 +302,6 @@ pub const Engine = struct {
         }
         e.setPhase(i, .installing);
         platform.install(e.gpa, e.io, sp, .{ .package = package, .dest_dir = dest_dir, .work_dir = work_dir, .home = e.home }) catch |err| return e.finish(i, err);
-        if (creds) |c| platform.ensureUpdateConfig(e.gpa, e.io, e.home, sp, c.url, c.token) catch {};
         e.finish(i, null);
         e.requestRefresh();
     }
@@ -500,18 +453,6 @@ pub const Engine = struct {
     }
 };
 
-const ChannelSlot = struct {
-    name: Text(40) = .{},
-    url: Text(256) = .{},
-    token: Text(256) = .{},
-};
-
-pub const ChannelGrant = struct {
-    name: []const u8,
-    url: []const u8,
-    token: []const u8,
-};
-
 const FleetView = struct {
     f: ?*fleet.Fleet,
 
@@ -534,7 +475,6 @@ pub fn errKey(err: anyerror) []const u8 {
         error.CommandFailed => "err_command",
         error.ElevationDeclined => "err_elevation",
         error.InstallerBusy => "err_busy",
-        error.ChannelDenied => "err_channel_denied",
         error.NotPublished => "err_not_published",
         error.BadManifest => "err_bad_manifest",
         error.UnpackFailed => "err_unpack",

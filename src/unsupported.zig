@@ -24,10 +24,6 @@ pub fn install(_: std.mem.Allocator, _: Io, _: platform.Spec, _: platform.Target
     return error.UnsupportedPlatform;
 }
 
-pub fn updateConfigPath(_: []u8, _: []const u8, _: platform.Spec) ![]const u8 {
-    return error.UnsupportedPlatform;
-}
-
 pub fn askSelfUpdate(_: std.mem.Allocator, _: Io, _: []const u8, _: []const u8, _: platform.Spec) !void {
     return error.UnsupportedPlatform;
 }

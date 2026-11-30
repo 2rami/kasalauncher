@@ -66,7 +66,7 @@
       "name_en": "KasaBrowser",
       "tagline": "에이전트와 같이 쓰는 브라우저",
       "tagline_en": "A browser you share with agents",
-      "channel": "kasa-browser",
+      "channel": "https://update.kasa.page",
       "macos": {
         "asset": "darwin-arm64",
         "bundle": "Kasa Browser OSR.app",
@@ -74,8 +74,7 @@
         "package": "zip",
         "go_executable": "kasabrowser-osr",
         "cli": "kb",
-        "cli_dir": ".local/share/kasa-browser-osr",
-        "data_dir": "Library/Application Support/Kasa Browser OSR"
+        "cli_dir": ".local/share/kasa-browser-osr"
       },
       "windows": {
         "asset": "windows-amd64",
@@ -86,8 +85,7 @@
           "%LOCALAPPDATA%\\Programs\\Kasa Browser",
           "C:\\kasaos-glass\\browser\\app"
         ],
-        "cli": "kb.exe",
-        "data_dir": "Kasa Browser OSR"
+        "cli": "kb.exe"
       }
     },
     {

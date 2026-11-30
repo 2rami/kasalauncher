@@ -1,5 +1,5 @@
 //! 카탈로그 — 런처가 아는 앱과 각 OS의 설치 파일을 찾는 규칙. 앱의 최신 판은 각 앱의 GitHub 릴리스에서, `channel` 이 있는 앱은
-//! 카사 관문이 허락한 계정에만 알려 주는 업데이트 창구(`channel.zig`)에서 온다.
+//! 그 공개 업데이트 창구(`channel.zig`)에서 온다.
 const std = @import("std");
 
 pub const default_json = @embedFile("catalog.json");
@@ -20,8 +20,6 @@ pub const MacOS = struct {
     /// zip 에 같이 든 명령줄 도구. `~/<cli_dir>/<cli>` 에 놓고 `~/.local/bin/<cli>` 로 잇는다.
     cli: ?[]const u8 = null,
     cli_dir: ?[]const u8 = null,
-    /// 앱이 스스로 업데이트할 때 읽는 창구 설정(`update.json`)의 폴더(`~` 아래).
-    data_dir: ?[]const u8 = null,
 };
 
 pub const Windows = struct {
@@ -37,8 +35,6 @@ pub const Windows = struct {
     folders: []const []const u8 = &.{},
     /// zip 에 같이 든 명령줄 도구(설치 폴더 안).
     cli: ?[]const u8 = null,
-    /// `%APPDATA%` 아래 창구 설정 폴더.
-    data_dir: ?[]const u8 = null,
 };
 
 pub const App = struct {
@@ -49,7 +45,7 @@ pub const App = struct {
     name_en: []const u8 = "",
     tagline_en: []const u8 = "",
     repo: []const u8 = "",
-    /// 있으면 GitHub 대신 관문이 허락한 업데이트 창구에서 최신 판을 읽는다.
+    /// 있으면 GitHub 대신 이 주소(`https://호스트`)의 업데이트 창구에서 최신 판을 읽는다.
     channel: ?[]const u8 = null,
     tag_prefix: []const u8 = "v",
     prerelease: bool = false,
@@ -70,18 +66,16 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Catalog {
     for (cat.apps) |app| {
         if (!validId(app.id)) return error.InvalidAppId;
         if (app.channel) |c| {
-            if (!validId(c)) return error.InvalidChannel;
+            if (!validChannel(c)) return error.InvalidChannel;
         } else if (!validRepo(app.repo)) return error.InvalidRepo;
         if (app.macos) |m| {
             try checkBundleName(m.bundle);
             if (m.cli) |c| if (!plainName(c)) return error.InvalidCli;
             if (m.cli_dir) |d| if (!relativePath(d)) return error.InvalidCli;
-            if (m.data_dir) |d| if (!relativePath(d)) return error.InvalidDataDir;
             if (m.go_executable) |x| if (!plainName(x)) return error.InvalidExe;
         }
         if (app.windows) |w| {
             if (w.cli) |c| if (!plainName(c)) return error.InvalidCli;
-            if (w.data_dir) |d| if (!plainName(d)) return error.InvalidDataDir;
         }
         if (app.windows) |w| if (w.exe.len == 0 or w.exe[0] == '\\' or std.mem.indexOfAny(u8, w.exe, "/:") != null or
             std.mem.indexOf(u8, w.exe, "..") != null or !std.mem.endsWith(u8, w.exe, ".exe")) return error.InvalidExe;
@@ -106,6 +100,15 @@ fn relativePath(path: []const u8) bool {
     if (path.len == 0 or path.len > 200) return false;
     var parts = std.mem.splitScalar(u8, path, '/');
     while (parts.next()) |part| if (!plainName(part)) return false;
+    return true;
+}
+
+/// 창구는 https 호스트 하나 — 판 주소가 그 뒤에 붙는다.
+fn validChannel(url: []const u8) bool {
+    if (!std.mem.startsWith(u8, url, "https://")) return false;
+    const host = url["https://".len..];
+    if (host.len == 0 or host.len > 100) return false;
+    for (host) |c| if (!(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-' or c == '.')) return false;
     return true;
 }
 
@@ -188,6 +191,14 @@ test "판 비교" {
     try std.testing.expectEqual(std.math.Order.lt, compareVersions("0.2.280", "0.2.286"));
     try std.testing.expectEqual(std.math.Order.gt, compareVersions("0.10.0", "0.9.9"));
     try std.testing.expectEqual(std.math.Order.eq, compareVersions("1.0", "1.0.0"));
+}
+
+test "창구는 https 호스트 하나" {
+    try std.testing.expect(validChannel("https://update.kasa.page"));
+    try std.testing.expect(!validChannel("http://update.kasa.page"));
+    try std.testing.expect(!validChannel("https://update.kasa.page/"));
+    try std.testing.expect(!validChannel("https://a@b.page"));
+    try std.testing.expect(!validChannel("kasa-browser"));
 }
 
 test "번들 이름은 폴더 밖을 못 가리킨다" {

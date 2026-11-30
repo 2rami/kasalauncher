@@ -1,14 +1,8 @@
-//! 업데이트 창구 — 공개 GitHub 릴리스가 아닌 앱(카사브라우저)의 최신 판. 주소와 토큰은 카사 관문이 허락한 계정의 런처에게만
-//! 준다(`/relay/launcher/channels`). 창구 규약은 카사브라우저 레포 `docs/updates.md`:
+//! 업데이트 창구 — GitHub 릴리스가 아닌 앱(카사브라우저)의 최신 판. 누구나 읽는 공개 창구다. 창구 규약은 카사브라우저 레포 `docs/updates.md`:
 //! `GET <url>/v1/<platform>/latest.json` → `revision`·`commitTime`·`file`·`size`·`sha256`, 판은 `<url>/v1/files/<file>`.
 const std = @import("std");
 const github = @import("github.zig");
 const relay = @import("relay.zig");
-
-pub const Creds = struct {
-    url: []const u8,
-    token: []const u8,
-};
 
 const Manifest = struct {
     revision: []const u8,
@@ -18,12 +12,11 @@ const Manifest = struct {
     sha256: []const u8,
 };
 
-pub fn fetchLatest(arena: std.mem.Allocator, client: *std.http.Client, creds: Creds, platform: []const u8) !github.Latest {
-    const url = try std.fmt.allocPrint(arena, "{s}/v1/{s}/latest.json", .{ creds.url, platform });
-    const reply = try relay.call(arena, client, .{ .url = url, .token = creds.token });
+pub fn fetchLatest(arena: std.mem.Allocator, client: *std.http.Client, base: []const u8, platform: []const u8) !github.Latest {
+    const url = try std.fmt.allocPrint(arena, "{s}/v1/{s}/latest.json", .{ base, platform });
+    const reply = try relay.call(arena, client, .{ .url = url });
     switch (reply.status) {
         .ok => {},
-        .unauthorized => return error.ChannelDenied,
         .not_found => return error.NotPublished,
         else => return error.BadStatus,
     }
@@ -37,7 +30,7 @@ pub fn fetchLatest(arena: std.mem.Allocator, client: *std.http.Client, creds: Cr
             .name = m.file,
             .size = m.size,
             .digest = try std.fmt.allocPrint(arena, "sha256:{s}", .{m.sha256}),
-            .browser_download_url = try std.fmt.allocPrint(arena, "{s}/v1/files/{s}", .{ creds.url, m.file }),
+            .browser_download_url = try std.fmt.allocPrint(arena, "{s}/v1/files/{s}", .{ base, m.file }),
         },
     };
 }

@@ -89,10 +89,6 @@ pub fn install(gpa: std.mem.Allocator, io: Io, s: platform.Spec, t: platform.Tar
     }
 }
 
-pub fn updateConfigPath(buf: []u8, home: []const u8, s: platform.Spec) ![]const u8 {
-    return std.fmt.bufPrint(buf, "{s}/{s}/update.json", .{ home, s.data_dir orelse return error.NoDataDir });
-}
-
 pub fn askSelfUpdate(gpa: std.mem.Allocator, io: Io, home: []const u8, dir: []const u8, s: platform.Spec) !void {
     _ = dir;
     const cli = s.cli orelse return error.NoCli;

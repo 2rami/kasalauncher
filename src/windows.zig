@@ -270,16 +270,6 @@ pub fn install(gpa: std.mem.Allocator, io: Io, s: platform.Spec, t: platform.Tar
     };
 }
 
-pub fn updateConfigPath(buf: []u8, home: []const u8, s: platform.Spec) ![]const u8 {
-    _ = home;
-    var env: [512]u16 = undefined;
-    const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("APPDATA"), &env, env.len);
-    if (n == 0 or n >= env.len) return error.NoAppData;
-    var app_data: [1024]u8 = undefined;
-    const len = std.unicode.utf16LeToUtf8(&app_data, env[0..n]) catch return error.NoAppData;
-    return std.fmt.bufPrint(buf, "{s}\\{s}\\update.json", .{ app_data[0..len], s.data_dir orelse return error.NoDataDir });
-}
-
 pub fn askSelfUpdate(gpa: std.mem.Allocator, io: Io, home: []const u8, dir: []const u8, s: platform.Spec) !void {
     _ = home;
     const path = try std.fmt.allocPrint(gpa, "{s}\\{s}", .{ dir, s.cli orelse return error.NoCli });

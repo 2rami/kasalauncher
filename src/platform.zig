@@ -22,7 +22,6 @@ pub const Spec = struct {
     go_executable: ?[]const u8 = null,
     cli: ?[]const u8 = null,
     cli_dir: ?[]const u8 = null,
-    data_dir: ?[]const u8 = null,
     folders: []const []const u8 = &.{},
 };
 
@@ -36,7 +35,6 @@ pub fn spec(app: catalog.App) ?Spec {
             .go_executable = m.go_executable,
             .cli = m.cli,
             .cli_dir = m.cli_dir,
-            .data_dir = m.data_dir,
         } else null,
         .windows => if (app.windows) |w| .{
             .asset = w.asset,
@@ -45,7 +43,6 @@ pub fn spec(app: catalog.App) ?Spec {
             .package = w.package,
             .per_user = w.per_user,
             .cli = w.cli,
-            .data_dir = w.data_dir,
             .folders = w.folders,
         } else null,
         else => null,
@@ -108,31 +105,12 @@ pub fn install(gpa: std.mem.Allocator, io: Io, s: Spec, t: Target) !void {
     return impl.install(gpa, io, s, t);
 }
 
-/// 창구 앱이 스스로 업데이트하도록 창구 설정(`update.json`)이 이미 놓여 있나.
-pub fn hasUpdateConfig(io: Io, home: []const u8, s: Spec) bool {
-    var buf: [1024]u8 = undefined;
-    const p = impl.updateConfigPath(&buf, home, s) catch return false;
-    Io.Dir.accessAbsolute(io, p, .{}) catch return false;
-    return true;
-}
-
-/// 창구 설정을 놓는다. 앱은 켤 때 읽으니 다음에 켤 때부터 스스로 업데이트한다. 이미 있으면 그대로 둔다 — 사람이 고친 주소를 덮지 않는다.
-pub fn ensureUpdateConfig(gpa: std.mem.Allocator, io: Io, home: []const u8, s: Spec, url: []const u8, token: []const u8) !void {
-    if (s.data_dir == null or hasUpdateConfig(io, home, s)) return;
-    var buf: [1024]u8 = undefined;
-    const p = try impl.updateConfigPath(&buf, home, s);
-    Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(p) orelse return) catch {};
-    const body = try std.json.Stringify.valueAlloc(gpa, .{ .url = url, .token = token }, .{});
-    defer gpa.free(body);
-    try writePrivate(io, p, body);
-}
-
 /// 돌고 있는 앱에게 지금 업데이트를 확인하라고 한다. 바꿔 끼우기는 앱이 아무도 안 쓸 때 스스로 한다.
 pub fn askSelfUpdate(gpa: std.mem.Allocator, io: Io, home: []const u8, dir: []const u8, s: Spec) !void {
     return impl.askSelfUpdate(gpa, io, home, dir, s);
 }
 
-/// 임시 파일에 쓰고 이름을 바꾼다. 맥은 0600 — 토큰이 든 파일을 다른 사용자가 못 읽게.
+/// 임시 파일에 쓰고 이름을 바꾼다. 맥은 0600 — 로그인 토큰이 든 파일을 다른 사용자가 못 읽게.
 pub fn writePrivate(io: Io, p: []const u8, data: []const u8) !void {
     var tmp_buf: [1100]u8 = undefined;
     const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{p});

@@ -921,9 +921,6 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
             text(g, a.message, f.small, p.warn, detail_rect, .near);
         } else if (a.message.len > 0) {
             text(g, a.message, f.small, p.sub, detail_rect, .near);
-        } else if (a.status == .locked) {
-            const line_text = if (a.installed) |v| ui.look.f(&buf, "locked_installed", &.{v}) else ui.look.t("locked");
-            text(g, line_text, f.small, p.sub, detail_rect, .near);
         } else if (a.status == .update_available and a.installed != null and a.latest != null) {
             const from_w = measure(g, a.installed.?, f.small);
             text(g, a.installed.?, f.small, p.sub, detail_rect, .near);
@@ -950,7 +947,6 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
             .failed => if (a.latest != null) pillButton(g, f, pill, ui.look.t("retry"), false, i),
             .up_to_date => drawCheck(g, .{ .x = pill.x + pill.w - ui.s(18), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.good),
             .unreleased => text(g, ui.look.t("coming_soon"), f.small, p.sub, pill, .far_middle),
-            .locked => drawLock(g, .{ .x = pill.x + pill.w - ui.s(16), .y = pill.y + ui.s(6), .w = ui.s(12), .h = ui.s(14) }, p.sub),
             .unknown => text(g, ui.look.t("unknown_short"), f.small, p.sub, pill, .far_middle),
             else => {},
         },
@@ -1423,20 +1419,6 @@ fn drawRefreshGlyph(g: *w.GpGraphics, r: w.RectF, color: u32) void {
     const ex = cx + c * @cos(ang);
     const ey = cy + c * @sin(ang);
     line(g, &.{ .{ .x = ex - ui.s(3.2), .y = ey - ui.s(1.2) }, .{ .x = ex, .y = ey }, .{ .x = ex + ui.s(0.6), .y = ey - ui.s(3.4) } }, ui.s(1.6), color);
-}
-
-fn drawLock(g: *w.GpGraphics, r: w.RectF, color: u32) void {
-    const body: w.RectF = .{ .x = r.x, .y = r.y + r.h * 0.42, .w = r.w, .h = r.h * 0.58 };
-    fillRound(g, body, r.w * 0.18, color);
-    var path: ?*w.GpPath = null;
-    _ = w.GdipCreatePath(0, &path);
-    defer _ = w.GdipDeletePath(path.?);
-    const inset = r.w * 0.2;
-    _ = w.GdipAddPathArc(path.?, r.x + inset, r.y, r.w - 2 * inset, r.h * 0.62, 180, 180);
-    var pen: ?*w.GpPen = null;
-    _ = w.GdipCreatePen1(color, r.w * 0.16, 2, &pen);
-    defer _ = w.GdipDeletePen(pen.?);
-    _ = w.GdipDrawPath(g, pen.?, path.?);
 }
 
 fn drawCheck(g: *w.GpGraphics, r: w.RectF, color: u32) void {
