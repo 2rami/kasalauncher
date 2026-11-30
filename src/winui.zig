@@ -956,7 +956,7 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
 // --- 내 기기 ---
 
 /// 실어 온 앱 아이콘 — 빌드의 `app_icons` 와 같은 목록.
-const app_icon_ids = [_][]const u8{ "kasaterm", "kasadesk", "kasalite", "kasa-browser", "kasa-studio" };
+const app_icon_ids = [_][]const u8{ "kasaterm", "kasadesk", "kasalite", "kasa-browser", "kasa-studio", "kasarig" };
 const app_icon_pngs = blk: {
     var out: [app_icon_ids.len][]const u8 = undefined;
     for (app_icon_ids, 0..) |id, i| out[i] = @embedFile("app-" ++ id ++ ".png");
@@ -1369,6 +1369,8 @@ fn drawMonogram(g: *w.GpGraphics, f: Fonts, a: AppView, r: w.RectF) void {
         .{ 0xFFE07AA5, 0xFFA94B86 }
     else if (std.mem.eql(u8, a.id, "kasa-browser"))
         .{ 0xFFF0A04B, 0xFFC4672A }
+    else if (std.mem.eql(u8, a.id, "kasarig"))
+        .{ 0xFFC85A7E, 0xFF8E3459 }
     else
         .{ 0xFF8A7CE0, 0xFF5A4DB0 };
     const inset = r.w * 0.08;

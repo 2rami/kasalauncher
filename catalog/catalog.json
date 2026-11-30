@@ -107,6 +107,26 @@
         "exe": "KasaStudio.exe",
         "per_user": true
       }
+    },
+    {
+      "id": "kasarig",
+      "name": "카사리그",
+      "name_en": "KasaRig",
+      "tagline": "Live2D 리그를 살펴보고 고치는 작업실",
+      "tagline_en": "Inspect and correct Live2D rigs",
+      "repo": "2rami/kasarig",
+      "tag_prefix": "v",
+      "prerelease": false,
+      "macos": {
+        "asset": "KasaRig-*-macos-arm64.dmg",
+        "bundle": "KasaRig.app"
+      },
+      "windows": {
+        "asset": "KasaRig-*-windows-x86_64.msi",
+        "display_name": "KasaRig",
+        "exe": "KasaRig.exe",
+        "per_user": true
+      }
     }
   ]
 }

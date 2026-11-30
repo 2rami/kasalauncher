@@ -1,7 +1,7 @@
 const std = @import("std");
 
 /// 런처가 실어 오는 앱 아이콘(`brand/apps/<id>.png`). Windows 화면은 이 목록을 빌드에 박는다.
-const app_icons = [_][]const u8{ "kasaterm", "kasadesk", "kasalite", "kasa-browser", "kasa-studio" };
+const app_icons = [_][]const u8{ "kasaterm", "kasadesk", "kasalite", "kasa-browser", "kasa-studio", "kasarig" };
 
 /// 빌드에 박는 것들 — 앱 목록과 브랜드.
 fn embed(b: *std.Build, m: *std.Build.Module) void {
