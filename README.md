@@ -54,7 +54,7 @@
 - 로그인은 `ASWebAuthenticationSession` 으로 관문의 PKCE 되돌아오기(`kasalauncher://oauth`), 토큰은 키체인(이 기기에서만).
 - 굽기: `cd ios && xcodegen generate`. 올리기: 맥미니에서 `ios/adhoc.sh`(카사텀 설치 창구, 포인터 `latest-com.debimarlene.kasalauncher`).
 
-## 로컬 앱(카사펫·나쵸 대화)
+## 로컬 앱(카사펫)
 
 비공개 레포에서 손으로 지어 쓰는 앱은 받아 올 곳이 없다 — 카사펫은 Cubism SDK 라이선스로 레포를 공개할 수 없고 릴리스도 없다.
 카탈로그에 `"local": true` 로 두면 깔린 기기에서만 줄이 서고 「열기」만 한다. 업데이트 확인·설치·「내 기기」 보고에 끼지 않는다.

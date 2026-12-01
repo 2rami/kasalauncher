@@ -139,18 +139,6 @@
         "bundle": "kasapet.app",
         "bundle_id": "com.kasa.kasapet"
       }
-    },
-    {
-      "id": "nacho-chat",
-      "name": "나쵸 대화",
-      "name_en": "NachoChat",
-      "tagline": "나쵸와 이야기하는 창",
-      "tagline_en": "Talk with Nacho",
-      "local": true,
-      "macos": {
-        "bundle": "NachoChat.app",
-        "bundle_id": "com.kasa.nacho.chat"
-      }
     }
   ]
 }
