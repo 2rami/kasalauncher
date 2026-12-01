@@ -222,7 +222,6 @@ const Ui = struct {
     parsed: ?std.json.Parsed(StateView) = null,
     dpi: u32 = 96,
     dark: bool = false,
-    taskbar_light: bool = false,
     mouse: w.POINT = .{ .x = -1, .y = -1 },
     tracking: bool = false,
     hits: [40]Hit = undefined,
@@ -570,9 +569,6 @@ fn readTheme() void {
     var v: u32 = 1;
     var size: u32 = 4;
     if (w.RegGetValueW(w.HKEY_CURRENT_USER, key, L("AppsUseLightTheme"), w.RRF_RT_REG_DWORD, null, &v, &size) == 0) ui.dark = v == 0;
-    size = 4;
-    v = 0;
-    if (w.RegGetValueW(w.HKEY_CURRENT_USER, key, L("SystemUsesLightTheme"), w.RRF_RT_REG_DWORD, null, &v, &size) == 0) ui.taskbar_light = v != 0;
 }
 
 fn applyDarkFrame() void {
@@ -605,7 +601,9 @@ fn setStartAtLogin(on: bool) void {
     _ = w.RegSetKeyValueW(w.HKEY_CURRENT_USER, run_key, L("KasaLauncher"), w.REG_SZ, &quoted, @intCast((n + 3) * 2));
 }
 
-fn popupMenu(items: []const struct { id: usize, text: ?[*:0]const u16, checked: bool = false }) usize {
+const MenuEntry = struct { id: usize, text: ?[*:0]const u16, checked: bool = false };
+
+fn popupMenu(items: []const MenuEntry) usize {
     const menu = w.CreatePopupMenu() orelse return 0;
     defer _ = w.DestroyMenu(menu);
     for (items) |it| {
@@ -628,36 +626,92 @@ fn runMenuChoice(choice: usize) void {
         3 => _ = w.PostMessageW(ui.hwnd, w.WM_DESTROY, 0, 0),
         4 => show(),
         5 => ui.fleet.logout(),
+        6 => if (kasatermIndex()) |i| openApp(i),
+        7 => quitKasaterm(),
         else => {},
     }
 }
 
-fn panelMenu() void {
+/// 알림 영역 아이콘의 오른쪽 메뉴(`from_tray`)와 판의 … 메뉴. 카사텀이 깔려 있으면 맨 위에 카사텀 열기·끝내기가 온다 —
+/// 런처가 도는 동안 카사텀은 제 알림 영역 아이콘을 내리고 그 메뉴 일을 여기 맡긴다(카사텀 `tray.rs`).
+fn launcherMenu(from_tray: bool) void {
+    var items: [12]MenuEntry = undefined;
+    var n: usize = 0;
+    var open_buf: [96]u16 = undefined;
+    var quit_buf: [96]u16 = undefined;
+    if (from_tray) {
+        items[n] = .{ .id = 4, .text = ui.menu_open_text };
+        n += 1;
+    }
+    if (kasatermIndex()) |i| {
+        const name = ui.state().?.apps[i].name;
+        var label: [160]u8 = undefined;
+        if (wideZ(&open_buf, ui.look.f(&label, "open_app", &.{name}))) |t| {
+            items[n] = .{ .id = 6, .text = t };
+            n += 1;
+        }
+        if (kasatermRunning()) if (wideZ(&quit_buf, ui.look.f(&label, "quit_app", &.{name}))) |t| {
+            items[n] = .{ .id = 7, .text = t };
+            n += 1;
+        };
+        items[n] = .{ .id = 0, .text = null };
+        n += 1;
+    }
+    items[n] = .{ .id = 1, .text = ui.menu_check_text };
+    items[n + 1] = .{ .id = 2, .text = ui.menu_login_text, .checked = startsAtLogin() };
+    n += 2;
     const signed_in = if (ui.state()) |st| if (st.fleet) |f| f.signedIn() else false else false;
-    if (signed_in) return runMenuChoice(popupMenu(&.{
-        .{ .id = 1, .text = ui.menu_check_text },
-        .{ .id = 2, .text = ui.menu_login_text, .checked = startsAtLogin() },
-        .{ .id = 0, .text = null },
-        .{ .id = 5, .text = ui.menu_logout_text },
-        .{ .id = 0, .text = null },
-        .{ .id = 3, .text = ui.menu_quit_text },
-    }));
-    runMenuChoice(popupMenu(&.{
-        .{ .id = 1, .text = ui.menu_check_text },
-        .{ .id = 2, .text = ui.menu_login_text, .checked = startsAtLogin() },
-        .{ .id = 0, .text = null },
-        .{ .id = 3, .text = ui.menu_quit_text },
-    }));
+    if (!from_tray and signed_in) {
+        items[n] = .{ .id = 0, .text = null };
+        items[n + 1] = .{ .id = 5, .text = ui.menu_logout_text };
+        n += 2;
+    }
+    items[n] = .{ .id = 0, .text = null };
+    items[n + 1] = .{ .id = 3, .text = ui.menu_quit_text };
+    n += 2;
+    runMenuChoice(popupMenu(items[0..n]));
+}
+
+fn panelMenu() void {
+    launcherMenu(false);
 }
 
 fn trayMenu() void {
-    runMenuChoice(popupMenu(&.{
-        .{ .id = 4, .text = ui.menu_open_text },
-        .{ .id = 1, .text = ui.menu_check_text },
-        .{ .id = 2, .text = ui.menu_login_text, .checked = startsAtLogin() },
-        .{ .id = 0, .text = null },
-        .{ .id = 3, .text = ui.menu_quit_text },
-    }));
+    launcherMenu(true);
+}
+
+fn wideZ(buf: []u16, s: []const u8) ?[*:0]const u16 {
+    const n = std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], s) catch return null;
+    buf[n] = 0;
+    return buf[0..n :0].ptr;
+}
+
+// --- 카사텀 ---
+
+fn kasatermIndex() ?usize {
+    const st = ui.state() orelse return null;
+    for (st.apps, 0..) |a, i| if (std.mem.eql(u8, a.id, "kasaterm") and a.path != null) return i;
+    return null;
+}
+
+/// 카사텀의 숨은 창 — 세션 끝과 런처의 끝내기를 받는다(카사텀 `session_end.rs`).
+const kasaterm_window = L("kasaterm-session-end");
+
+fn kasatermRunning() bool {
+    return w.FindWindowW(kasaterm_window, null) != null;
+}
+
+/// 트레이 「종료」와 같은 길 — 도는 일이 있으면 카사텀이 창을 보이고 그 안에서 묻는다. 검증 실행·lite 도 같은 창을 띄우지만
+/// 카사텀이 트레이로 숨는 본 앱만 듣는다.
+fn quitKasaterm() void {
+    const msg = w.RegisterWindowMessageW(L("kasaterm.quit"));
+    if (msg == 0) return;
+    _ = w.AllowSetForegroundWindow(w.ASFW_ANY);
+    var after: ?w.HWND = null;
+    while (w.FindWindowExW(null, after, kasaterm_window, null)) |h| {
+        _ = w.PostMessageW(h, msg, 0, 0);
+        after = h;
+    }
 }
 
 // --- 알림 영역 아이콘 ---
@@ -710,13 +764,15 @@ fn trayIcon(badge: bool) ?w.HICON {
     _ = w.GdipSetPixelOffsetMode(g.?, 4);
     _ = w.GdipGraphicsClear(g.?, 0);
     const f: f32 = @floatFromInt(size);
-    const rect: w.RectF = .{ .x = f * 0.1, .y = f * 0.1, .w = f * 0.8, .h = f * 0.8 };
-    const ink: u32 = if (ui.taskbar_light) 0xFF1F2733 else 0xFFFFFFFF;
-    drawMarkTiles(g.?, rect, f * 0.07, ink);
+    // 카사텀이 알림 영역에 세우던 그 표 — 강조색 판 위 흰 우산. 카사텀은 런처가 도는 동안 제 아이콘을 내리고 이 우산에 맡긴다
+    // (카사텀 `tray.rs`). 판이 있어 밝은·어두운 작업 표시줄에서 다 보인다.
+    fillRound(g.?, .{ .x = 0, .y = 0, .w = f, .h = f }, f * 0.25, 0xFF2F6FD4);
+    drawUmbrella(g.?, .{ .x = f * 0.15, .y = f * 0.15, .w = f * 0.7, .h = f * 0.7 }, f * 0.07, 0xFFFFFFFF);
     if (badge) {
-        const t = tileRect(rect, arrow_tile);
-        fillEllipse(g.?, .{ .x = t.x - f * 0.02, .y = t.y - f * 0.02, .w = t.w + f * 0.04, .h = t.h + f * 0.04 }, 0xFF4C8DF0);
-    } else drawMarkArrow(g.?, rect, f * 0.085, ink);
+        const d = f * 0.44;
+        fillEllipse(g.?, .{ .x = f - d, .y = 0, .w = d, .h = d }, 0xFFFFFFFF);
+        fillEllipse(g.?, .{ .x = f - d + f * 0.06, .y = f * 0.06, .w = d - f * 0.12, .h = d - f * 0.12 }, 0xFFFF5A4E);
+    }
     var icon: ?w.HICON = null;
     _ = w.GdipCreateHICONFromBitmap(bmp.?, &icon);
     if (ui.tray_icon) |old| _ = w.DestroyIcon(old);
@@ -1323,26 +1379,31 @@ fn sameAction(a: ?Action, b: ?Action) bool {
 
 // --- 그림 조각 ---
 
-const arrow_tile: w.RectF = .{ .x = 0.56, .y = 0.56, .w = 0.44, .h = 0.44 };
-const mark_tiles = [_]w.RectF{
-    .{ .x = 0, .y = 0, .w = 0.44, .h = 0.44 },
-    .{ .x = 0.56, .y = 0, .w = 0.44, .h = 0.44 },
-    .{ .x = 0, .y = 0.56, .w = 0.44, .h = 0.44 },
-};
-
-fn tileRect(r: w.RectF, t: w.RectF) w.RectF {
-    return .{ .x = r.x + t.x * r.w, .y = r.y + t.y * r.h, .w = t.w * r.w, .h = t.h * r.h };
+/// 카사런처의 표식 — Lucide 우산(카사텀이 쓰던 것). 맥 `Mark.umbrella` 와 같은 선을 24 단위에서 r 에 맞춘다:
+/// 덮개(닫힌 선), 자루와 고리, 꼭지.
+fn drawUmbrella(g: *w.GpGraphics, r: w.RectF, width: f32, color: u32) void {
+    const s = @min(r.w, r.h) / 24;
+    const o: w.PointF = .{ .x = r.x + r.w / 2 - 12 * s, .y = r.y + r.h / 2 - 12 * s };
+    var canopy: [28]w.PointF = undefined;
+    arcPoints(canopy[0..25], o, s, 12, 14.287, 10.284, 194.42, 345.58);
+    canopy[25] = .{ .x = o.x + 21 * s, .y = o.y + 13 * s };
+    canopy[26] = .{ .x = o.x + 3 * s, .y = o.y + 13 * s };
+    canopy[27] = canopy[0];
+    line(g, &canopy, width, color);
+    var handle: [10]w.PointF = undefined;
+    handle[0] = .{ .x = o.x + 12 * s, .y = o.y + 13 * s };
+    arcPoints(handle[1..], o, s, 14, 20, 2, 180, 0);
+    line(g, &handle, width, color);
+    line(g, &.{ .{ .x = o.x + 12 * s, .y = o.y + 2 * s }, .{ .x = o.x + 12 * s, .y = o.y + 4 * s } }, width, color);
 }
 
-fn drawMarkTiles(g: *w.GpGraphics, r: w.RectF, radius: f32, color: u32) void {
-    for (mark_tiles) |t| fillRound(g, tileRect(r, t), radius, color);
-}
-
-fn drawMarkArrow(g: *w.GpGraphics, r: w.RectF, width: f32, color: u32) void {
-    const t = tileRect(r, arrow_tile);
-    const cx = t.x + t.w / 2;
-    line(g, &.{ .{ .x = cx, .y = t.y + t.h * 0.12 }, .{ .x = cx, .y = t.y + t.h * 0.82 } }, width, color);
-    line(g, &.{ .{ .x = cx - t.w * 0.30, .y = t.y + t.h * 0.56 }, .{ .x = cx, .y = t.y + t.h * 0.86 }, .{ .x = cx + t.w * 0.30, .y = t.y + t.h * 0.56 } }, width, color);
+/// (cx, cy) 반지름 radius 의 호를 from°→to° 로 고르게 나눈 점들(아래가 +y, 각도는 시계 방향).
+fn arcPoints(out: []w.PointF, o: w.PointF, s: f32, cx: f32, cy: f32, radius: f32, from: f32, to: f32) void {
+    const n: f32 = @floatFromInt(out.len - 1);
+    for (out, 0..) |*p, i| {
+        const t = (from + (to - from) * @as(f32, @floatFromInt(i)) / n) * std.math.pi / 180;
+        p.* = .{ .x = o.x + (cx + radius * @cos(t)) * s, .y = o.y + (cy + radius * @sin(t)) * s };
+    }
 }
 
 fn drawMarkTile(g: *w.GpGraphics, r: w.RectF) void {
@@ -1353,9 +1414,7 @@ fn drawMarkTile(g: *w.GpGraphics, r: w.RectF) void {
     const p = ui.pal();
     fillRound(g, .{ .x = r.x, .y = r.y + ui.s(1.5), .w = r.w, .h = r.h }, r.w * 0.28, 0x40000000 | (p.mark_bottom & 0xFFFFFF));
     fillRoundGradient(g, r, r.w * 0.28, p.mark_top, p.mark_bottom);
-    const inner: w.RectF = .{ .x = r.x + r.w * 0.24, .y = r.y + r.h * 0.24, .w = r.w * 0.52, .h = r.h * 0.52 };
-    drawMarkTiles(g, inner, r.w * 0.05, 0xFFFFFFFF);
-    drawMarkArrow(g, inner, r.w * 0.075, 0xEBFFFFFF);
+    drawUmbrella(g, .{ .x = r.x + r.w * 0.2, .y = r.y + r.h * 0.2, .w = r.w * 0.6, .h = r.h * 0.6 }, r.w * 0.07, 0xFFFFFFFF);
 }
 
 fn drawMonogram(g: *w.GpGraphics, f: Fonts, a: AppView, r: w.RectF) void {

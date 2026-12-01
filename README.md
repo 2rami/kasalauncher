@@ -3,6 +3,13 @@
 카사 앱(카사텀, 카사데스크, 카사라이트, 카사브라우저, 카사스튜디오, 카사리그)을 한곳에서 설치하고 업데이트하는 작은 앱이다.
 맥은 메뉴 막대, Windows 는 알림 영역에 산다. 화면은 한국어·영어 두 벌이고 시스템 언어를 따른다(`KASALAUNCHER_LANG=ko|en` 으로 바꾼다).
 
+맥은 메뉴 막대, Windows 는 알림 영역에 우산(카사텀이 쓰던 Lucide 우산) 하나로 선다. 카사텀은 런처가 도는 동안 제 우산을 내리고
+그 메뉴 일을 런처에 맡긴다 — 런처 메뉴(맥은 판의 …, Windows 는 아이콘 오른쪽 누름과 판의 …) 맨 위에 「카사텀 열기·끝내기」,
+맥은 카사펫 켜기·보이기·크기·말소리까지. 끝내기는 카사텀의 트레이 「종료」와 같은 길이다 — 맥은 분산 알림
+`com.kasa.kasaterm.quit`, Windows 는 카사텀 숨은 창 `kasaterm-session-end` 에 등록 메시지 `kasaterm.quit`. 카사펫은 카사텀
+`tray/pet.rs` 와 같은 약속(번들 `com.kasa.kasapet`, 분산 알림 `com.kasa.kasapet.control` 의 `zoom`·`volume`, 그 설정을 읽어 체크)이다.
+집 PC 의 kasaos 셸은 이 우산만 막대에 두고 나머지 트레이 아이콘을 런처 판 아래 띠에 둔다(kasaos `windows/shell/tray.c`).
+
 ## 구조
 
 | 자리 | 내용 |

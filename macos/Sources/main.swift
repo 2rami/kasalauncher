@@ -28,6 +28,7 @@ final class LauncherPanel: NSPanel {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let launcher = Launcher()
+    private let neighbors = Neighbors()
     private var statusItem: NSStatusItem!
     private var panel: LauncherPanel!
     private var outsideClick: Any?
@@ -40,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.target = self
         statusItem.button?.action = #selector(toggle)
         statusItem.button?.toolTip = Brand.shared.name
-        panel = LauncherPanel(content: PanelView(launcher: launcher))
+        panel = LauncherPanel(content: PanelView(launcher: launcher, neighbors: neighbors))
 
         badgeTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateBadge() }
@@ -67,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         let x = min(max(anchor.midX - size.width / 2, screen.minX + 8), screen.maxX - size.width - 8)
         panel.setFrameTopLeftPoint(NSPoint(x: x, y: anchor.minY - 6))
+        neighbors.refresh()
         panel.makeKeyAndOrderFront(nil)
         launcher.refreshIfStale()
         outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in

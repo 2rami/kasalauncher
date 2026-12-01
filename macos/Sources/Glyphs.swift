@@ -1,58 +1,43 @@
 import AppKit
 import SwiftUI
 
-/// 카사런처의 표식 — 네 칸 격자 중 오른쪽 아래 칸이 내려받는 화살표다.
-/// 메뉴 막대 아이콘이 이 모양을 쓴다. 판 머리와 앱 아이콘은 캐릭터 넷이 모인 그림(`brand/launcher-icon.png`)이다.
+/// 카사런처의 표식 — 우산(카사). 메뉴 막대 아이콘이 이 모양이고, 카사텀이 쓰던 그 Lucide 우산이라 카사텀이 런처에
+/// 아이콘을 맡긴 뒤에도 메뉴 막대의 카사 우산은 하나다. 판 머리와 앱 아이콘은 캐릭터 넷이 모인 그림(`brand/launcher-icon.png`)이다.
+/// Windows 알림 영역(`src/winui.zig` `umbrellaLines`)과 같은 선이다.
 enum Mark {
-    /// 단위 정사각형(0…1) 안의 네 칸 자리.
-    static let tiles: [CGRect] = [
-        CGRect(x: 0.0, y: 0.0, width: 0.44, height: 0.44),
-        CGRect(x: 0.56, y: 0.0, width: 0.44, height: 0.44),
-        CGRect(x: 0.0, y: 0.56, width: 0.44, height: 0.44),
-    ]
-    static let arrowTile = CGRect(x: 0.56, y: 0.56, width: 0.44, height: 0.44)
-
-    static func path(in rect: CGRect, tileRadius: CGFloat) -> Path {
-        var p = Path()
-        for t in tiles {
-            p.addRoundedRect(in: scaled(t, rect), cornerSize: CGSize(width: tileRadius, height: tileRadius))
+    /// 24 단위(위가 0) Lucide 우산을 rect 에 맞춘 선들 — 덮개(닫힌 선), 자루와 고리, 꼭지.
+    static func umbrella(in rect: CGRect) -> [[CGPoint]] {
+        let s = min(rect.width, rect.height) / 24
+        let ox = rect.midX - 12 * s, oy = rect.midY - 12 * s
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * s, y: oy + y * s) }
+        func arc(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat, from a: CGFloat, to b: CGFloat, steps: Int) -> [CGPoint] {
+            (0...steps).map { i in
+                let t = (a + (b - a) * CGFloat(i) / CGFloat(steps)) * .pi / 180
+                return p(cx + r * cos(t), cy + r * sin(t))
+            }
         }
-        return p
+        let canopy = arc(12, 14.287, 10.284, from: 194.42, to: 345.58, steps: 24) + [p(21, 13), p(3, 13), p(2.039, 11.726)]
+        let handle = [p(12, 13)] + arc(14, 20, 2, from: 180, to: 0, steps: 8)
+        return [canopy, handle, [p(12, 2), p(12, 4)]]
     }
 
-    /// 오른쪽 아래 칸의 화살표.
-    static func arrow(in rect: CGRect, lineWidth: CGFloat) -> Path {
-        let r = scaled(arrowTile, rect)
-        var p = Path()
-        let cx = r.midX
-        p.move(to: CGPoint(x: cx, y: r.minY + r.height * 0.12))
-        p.addLine(to: CGPoint(x: cx, y: r.maxY - r.height * 0.18))
-        p.move(to: CGPoint(x: cx - r.width * 0.30, y: r.maxY - r.height * 0.44))
-        p.addLine(to: CGPoint(x: cx, y: r.maxY - r.height * 0.14))
-        p.addLine(to: CGPoint(x: cx + r.width * 0.30, y: r.maxY - r.height * 0.44))
-        return p.strokedPath(StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
-    }
-
-    private static func scaled(_ t: CGRect, _ rect: CGRect) -> CGRect {
-        CGRect(x: rect.minX + t.minX * rect.width, y: rect.minY + t.minY * rect.height,
-               width: t.width * rect.width, height: t.height * rect.height)
-    }
-
-    /// 메뉴 막대용 견본 그림. 업데이트가 있으면 화살표 칸 대신 꽉 찬 점을 찍는다.
+    /// 메뉴 막대용 견본 그림. 업데이트가 있으면 오른쪽 위에 점을 찍는다(둘레를 비워 덮개와 붙지 않게).
     static func menuBarImage(badge: Bool) -> NSImage {
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size, flipped: true) { bounds in
-            let rect = bounds.insetBy(dx: 2, dy: 2)
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { bounds in
             let ctx = NSGraphicsContext.current!.cgContext
-            ctx.setFillColor(NSColor.black.cgColor)
-            ctx.addPath(path(in: rect, tileRadius: 1.6).cgPath)
-            ctx.fillPath()
+            ctx.setStrokeColor(NSColor.black.cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            for line in umbrella(in: bounds.insetBy(dx: 1, dy: 1)) { ctx.addLines(between: line) }
+            ctx.strokePath()
             if badge {
-                let r = scaled(arrowTile, rect).insetBy(dx: 0.4, dy: 0.4)
-                ctx.fillEllipse(in: r)
-            } else {
-                ctx.addPath(arrow(in: rect, lineWidth: 1.5).cgPath)
-                ctx.fillPath()
+                let dot = CGRect(x: bounds.maxX - 5.5, y: bounds.minY + 0.5, width: 5, height: 5)
+                ctx.setBlendMode(.clear)
+                ctx.fillEllipse(in: dot.insetBy(dx: -1, dy: -1))
+                ctx.setBlendMode(.normal)
+                ctx.setFillColor(NSColor.black.cgColor)
+                ctx.fillEllipse(in: dot)
             }
             return true
         }

@@ -159,6 +159,9 @@ pub extern "user32" fn DrawIconEx(HDC, i32, i32, HICON, i32, i32, u32, ?*anyopaq
 pub extern "user32" fn PrivateExtractIconsW(file: [*:0]const u16, index: i32, cx: i32, cy: i32, icons: *?HICON, ids: ?*u32, n: u32, flags: u32) callconv(.winapi) u32;
 pub extern "user32" fn GetSystemMetricsForDpi(i32, u32) callconv(.winapi) i32;
 pub extern "user32" fn FindWindowW(?[*:0]const u16, ?[*:0]const u16) callconv(.winapi) ?HWND;
+pub extern "user32" fn FindWindowExW(?HWND, ?HWND, ?[*:0]const u16, ?[*:0]const u16) callconv(.winapi) ?HWND;
+pub extern "user32" fn AllowSetForegroundWindow(u32) callconv(.winapi) i32;
+pub const ASFW_ANY: u32 = 0xFFFFFFFF;
 pub extern "user32" fn RegisterWindowMessageW([*:0]const u16) callconv(.winapi) u32;
 pub extern "user32" fn GetDC(?HWND) callconv(.winapi) ?HDC;
 pub extern "user32" fn ReleaseDC(?HWND, HDC) callconv(.winapi) i32;

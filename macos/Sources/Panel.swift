@@ -3,6 +3,7 @@ import ServiceManagement
 
 struct PanelView: View {
     let launcher: Launcher
+    let neighbors: Neighbors
     var onQuit: () -> Void = { NSApp.terminate(nil) }
 
     var body: some View {
@@ -46,7 +47,8 @@ struct PanelView: View {
                 .padding(.horizontal, 10)
                 .padding(.top, 14)
 
-            Footer(state: state, refresh: launcher.refresh, logout: launcher.logout, quit: onQuit)
+            Footer(state: state, kasaterm: state.apps.first { $0.id == "kasaterm" && $0.path != nil },
+                   neighbors: neighbors, open: launcher.open, refresh: launcher.refresh, logout: launcher.logout, quit: onQuit)
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 12)
@@ -657,6 +659,10 @@ private struct Notice: View {
 
 private struct Footer: View {
     let state: LauncherState
+    /// 카사텀이 깔려 있으면 그 줄 — 런처가 도는 동안 카사텀 메뉴 막대 아이콘이 하던 일을 여기서 한다.
+    let kasaterm: AppItem?
+    let neighbors: Neighbors
+    let open: (AppItem) -> Void
     let refresh: () -> Void
     let logout: () -> Void
     let quit: () -> Void
@@ -669,6 +675,28 @@ private struct Footer: View {
                 .foregroundStyle(Theme.subtext)
             Spacer()
             Menu {
+                if let kasaterm {
+                    Button(T("open_app", kasaterm.name)) { open(kasaterm) }
+                    if neighbors.kasatermRunning {
+                        Button(T("quit_app", kasaterm.name), action: neighbors.quitKasaterm)
+                    }
+                    Divider()
+                }
+                if neighbors.petInstalled {
+                    Button(T(neighbors.petRunning ? "pet_quit" : "pet_start"), action: neighbors.togglePet)
+                    Toggle(T("pet_show"), isOn: Binding(get: { neighbors.petRunning && !neighbors.petHidden },
+                                                        set: { _ in neighbors.togglePetShown() }))
+                        .disabled(!neighbors.petRunning)
+                    Picker(T("pet_size"), selection: Binding(get: { neighbors.petSize }, set: neighbors.setPetSize)) {
+                        ForEach(Neighbors.sizes.indices, id: \.self) { Text(T(Neighbors.sizes[$0].key)).tag($0) }
+                    }
+                    .disabled(!neighbors.petRunning)
+                    Picker(T("pet_voice"), selection: Binding(get: { neighbors.petVoice }, set: neighbors.setPetVoice)) {
+                        ForEach(Neighbors.voices.indices, id: \.self) { Text(T(Neighbors.voices[$0].key)).tag($0) }
+                    }
+                    .disabled(!neighbors.petRunning)
+                    Divider()
+                }
                 Button(T("check_again"), action: refresh)
                 Toggle(T("open_at_login"), isOn: Binding(get: { atLogin }, set: setLogin))
                 if let fleet = state.fleet, fleet.signedIn {
