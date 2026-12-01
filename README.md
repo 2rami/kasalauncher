@@ -54,7 +54,13 @@
 - 로그인은 `ASWebAuthenticationSession` 으로 관문의 PKCE 되돌아오기(`kasalauncher://oauth`), 토큰은 키체인(이 기기에서만).
 - 굽기: `cd ios && xcodegen generate`. 올리기: 맥미니에서 `ios/adhoc.sh`(카사텀 설치 창구, 포인터 `latest-com.debimarlene.kasalauncher`).
 
-## 창구 앱(카사브라우저)
+## 로컬 앱(카사펫·나쵸 대화)
+
+비공개 레포에서 손으로 지어 쓰는 앱은 받아 올 곳이 없다 — 카사펫은 Cubism SDK 라이선스로 레포를 공개할 수 없고 릴리스도 없다.
+카탈로그에 `"local": true` 로 두면 깔린 기기에서만 줄이 서고 「열기」만 한다. 업데이트 확인·설치·「내 기기」 보고에 끼지 않는다.
+`macos.bundle_id` 를 주면 응용 프로그램 폴더에 없을 때 LaunchServices 가 아는 그 번들(지은 자리 `build/bin` 에서 띄워 쓰는 앱)을
+찾는다 — Spotlight 가 훑지 않은 자리라 `mdfind` 로는 안 된다. 아이콘은 깔린 앱의 것을 그대로 쓴다(레포에 싣지 않는다).
+
 
 카사브라우저는 GitHub 릴리스가 아니라 카탈로그의 `channel` 주소(`https://update.kasa.page`)의 업데이트 창구로 나간다. 누구나 읽는
 공개 창구라 다른 앱처럼 로그인 없이 보이고 받는다. 로그인은 「내 기기」에만 쓴다.

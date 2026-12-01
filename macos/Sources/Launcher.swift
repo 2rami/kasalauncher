@@ -3,7 +3,8 @@ import Observation
 
 struct AppItem: Decodable, Identifiable, Equatable {
     enum Status: String, Decodable {
-        case checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed
+        /// `local` — 받아 올 곳이 없는 앱(손으로 지어 쓰는 것)이 깔려 있다. 열기만 한다.
+        case checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed, local
     }
     enum Phase: String, Decodable {
         case idle, queued, waiting_quit, downloading, verifying, installing

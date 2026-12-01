@@ -12,7 +12,8 @@ const brand = @import("brand.zig");
 const builtin = @import("builtin");
 
 /// `unknown` 은 최신 판을 아직 한 번도 못 읽은 것, `failed` 는 설치가 실패한 것이다.
-pub const Status = enum { checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed };
+/// `local` — 받아 올 곳이 없는 앱이 깔려 있다(`catalog.App.local`). 열기만 한다.
+pub const Status = enum { checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed, local };
 pub const Phase = enum { idle, queued, waiting_quit, downloading, verifying, installing };
 
 pub fn Text(comptime n: usize) type {
@@ -211,7 +212,7 @@ pub const Engine = struct {
             const installed = if (s) |sp| platform.findInstalled(arena, e.io, e.dirs, sp) else null;
             var latest: ?github.Latest = null;
             var failure: ?anyerror = null;
-            if (s) |sp| {
+            if (s) |sp| if (!app.local) {
                 if (app.channel) |base| {
                     latest = channel.fetchLatest(arena, &client, base, sp.asset) catch |err| blk: {
                         failure = err;
@@ -221,7 +222,7 @@ pub const Engine = struct {
                     latest = github.pickLatest(got.releases, app, sp.asset);
                     if (got.stale) failure = error.RateLimited;
                 } else |err| failure = err;
-            }
+            };
 
             e.mutex.lockUncancelable(e.io);
             defer e.mutex.unlock(e.io);
@@ -242,6 +243,8 @@ pub const Engine = struct {
             }
             st.status = if (s == null)
                 .unsupported
+            else if (app.local)
+                (if (installed == null) .not_installed else .local)
             else if (failure != null and st.latest.len == 0)
                 .unknown
             else if (st.latest.len == 0)
@@ -372,14 +375,16 @@ pub const Engine = struct {
             path: ?[]const u8,
             message: []const u8,
         };
-        const views = try gpa.alloc(AppView, e.apps.len);
-        defer gpa.free(views);
+        var views: std.ArrayList(AppView) = .empty;
+        defer views.deinit(gpa);
         var paths: std.ArrayList([]u8) = .empty;
         defer {
             for (paths.items) |p| gpa.free(p);
             paths.deinit(gpa);
         }
-        for (e.apps, e.cat.apps, views) |*st, app, *v| {
+        for (e.apps, e.cat.apps) |*st, app| {
+            // 받아 올 곳이 없는 앱은 깔린 기기에만 선다 — 「설치」를 내밀 수 없다.
+            if (app.local and st.status != .local) continue;
             const total = st.progress.total.load(.monotonic);
             const done = st.progress.done.load(.monotonic);
             var path: ?[]const u8 = null;
@@ -388,7 +393,7 @@ pub const Engine = struct {
                 try paths.append(gpa, p);
                 path = p;
             };
-            v.* = .{
+            try views.append(gpa, .{
                 .id = app.id,
                 .name = e.appName(app),
                 .tagline = if (e.look.lang == .en and app.tagline_en.len > 0) app.tagline_en else app.tagline,
@@ -400,7 +405,7 @@ pub const Engine = struct {
                 .size = st.size,
                 .path = path,
                 .message = st.message.get(),
-            };
+            });
         }
         return std.json.Stringify.valueAlloc(gpa, .{
             .os = platform.os_key,
@@ -408,7 +413,7 @@ pub const Engine = struct {
             .checking = e.checking,
             .checked_at_ms = e.checked_at_ms,
             .@"error" = e.last_error.get(),
-            .apps = views,
+            .apps = views.items,
             .fleet = FleetView{ .f = e.fleet },
         }, .{});
     }
@@ -431,13 +436,15 @@ pub const Engine = struct {
             progress: f64,
             message: []const u8,
         };
-        const reports = try gpa.alloc(Report, e.apps.len);
-        defer gpa.free(reports);
-        for (e.apps, e.cat.apps, reports) |*st, app, *r| {
+        var reports: std.ArrayList(Report) = .empty;
+        defer reports.deinit(gpa);
+        for (e.apps, e.cat.apps) |*st, app| {
+            // 다른 기기에서 손댈 수 없는 앱이라 올리지 않는다.
+            if (app.local) continue;
             const total = st.progress.total.load(.monotonic);
             const done = st.progress.done.load(.monotonic);
             const fraction: f64 = if (st.phase == .downloading and total > 0) @as(f64, @floatFromInt(done)) / @as(f64, @floatFromInt(total)) else 0;
-            r.* = .{
+            try reports.append(gpa, .{
                 .id = app.id,
                 .name = e.appName(app),
                 .installed = if (st.installed.len > 0) st.installed.get() else null,
@@ -447,9 +454,9 @@ pub const Engine = struct {
                 // 100 단계로 줄여 올린다 — 받는 동안 바이트마다 판이 바뀐 것으로 보이지 않게.
                 .progress = @round(fraction * 100) / 100,
                 .message = st.message.get(),
-            };
+            });
         }
-        return std.json.Stringify.valueAlloc(gpa, .{ .name = device_name, .os = platform.os_key, .apps = reports }, .{});
+        return std.json.Stringify.valueAlloc(gpa, .{ .name = device_name, .os = platform.os_key, .apps = reports.items }, .{});
     }
 };
 

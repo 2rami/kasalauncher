@@ -146,7 +146,7 @@ private struct AppRow: View {
                     Text(item.name)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.text)
-                    if item.status == .up_to_date, let v = item.installed {
+                    if item.status == .up_to_date || item.status == .local, let v = item.installed {
                         Text(v)
                             .font(.system(size: 11).monospacedDigit())
                             .foregroundStyle(Theme.subtext)
@@ -155,7 +155,7 @@ private struct AppRow: View {
                 detail
             }
             Spacer(minLength: 8)
-            RowAction(item: item, install: install)
+            RowAction(item: item, install: install, open: open)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
@@ -232,6 +232,7 @@ private struct AppRow: View {
 private struct RowAction: View {
     let item: AppItem
     let install: () -> Void
+    let open: () -> Void
 
     var body: some View {
         switch (item.status, item.phase) {
@@ -241,6 +242,8 @@ private struct RowAction: View {
             Pill(title: T("update"), filled: true, action: install)
         case (.not_installed, _):
             Pill(title: T("install"), filled: false, action: install)
+        case (.local, _):
+            Pill(title: T("open"), filled: false, action: open)
         case (.failed, _) where item.latest != nil:
             Pill(title: T("retry"), filled: false, action: install)
         case (.up_to_date, _):

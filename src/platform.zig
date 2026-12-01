@@ -23,6 +23,7 @@ pub const Spec = struct {
     cli: ?[]const u8 = null,
     cli_dir: ?[]const u8 = null,
     folders: []const []const u8 = &.{},
+    bundle_id: ?[]const u8 = null,
 };
 
 pub fn spec(app: catalog.App) ?Spec {
@@ -35,6 +36,7 @@ pub fn spec(app: catalog.App) ?Spec {
             .go_executable = m.go_executable,
             .cli = m.cli,
             .cli_dir = m.cli_dir,
+            .bundle_id = m.bundle_id,
         } else null,
         .windows => if (app.windows) |w| .{
             .asset = w.asset,
@@ -61,8 +63,9 @@ const impl = switch (builtin.os.tag) {
 };
 
 pub fn findInstalled(arena: std.mem.Allocator, io: Io, dirs: []const []const u8, s: Spec) ?Installed {
-    const got = impl.findInstalled(arena, io, dirs, s) orelse return null;
-    return .{ .dir = got.dir, .version = got.version };
+    if (impl.findInstalled(arena, io, dirs, s)) |got| return .{ .dir = got.dir, .version = got.version };
+    if (builtin.os.tag == .macos) if (s.bundle_id) |id| if (impl.locate(arena, io, id, s)) |got| return .{ .dir = got.dir, .version = got.version };
+    return null;
 }
 
 pub fn isRunning(gpa: std.mem.Allocator, io: Io, dir: []const u8, s: Spec) bool {

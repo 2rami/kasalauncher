@@ -20,10 +20,42 @@ pub fn findInstalled(arena: std.mem.Allocator, io: Io, dirs: []const []const u8,
             const stamp = goBuildTime(arena, io, bin) catch continue;
             return .{ .dir = dir, .version = channel.commitVersion(arena, stamp) catch continue };
         }
-        const out = runOk(arena, io, &.{ "/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist }) catch continue;
-        const version = std.mem.trim(u8, out, " \r\n\t");
-        if (version.len == 0) continue;
-        return .{ .dir = dir, .version = version };
+        return .{ .dir = dir, .version = bundleVersion(arena, io, plist) orelse continue };
+    }
+    return null;
+}
+
+fn bundleVersion(arena: std.mem.Allocator, io: Io, plist: []const u8) ?[]const u8 {
+    const out = runOk(arena, io, &.{ "/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist }) catch return null;
+    const version = std.mem.trim(u8, out, " \r\n\t");
+    return if (version.len == 0) null else version;
+}
+
+const CFTypeRef = *const anyopaque;
+extern "c" fn CFStringCreateWithBytes(alloc: ?CFTypeRef, bytes: [*]const u8, len: isize, encoding: u32, external: u8) ?CFTypeRef;
+extern "c" fn LSCopyApplicationURLsForBundleIdentifier(bundle_id: CFTypeRef, out_error: ?*?CFTypeRef) ?CFTypeRef;
+extern "c" fn CFArrayGetCount(array: CFTypeRef) isize;
+extern "c" fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) CFTypeRef;
+extern "c" fn CFURLGetFileSystemRepresentation(url: CFTypeRef, resolve: u8, buf: [*]u8, len: isize) u8;
+extern "c" fn CFRelease(cf: CFTypeRef) void;
+const utf8_encoding: u32 = 0x08000100;
+
+/// 응용 프로그램 폴더 밖의 앱 — LaunchServices 가 아는 그 번들 id 의 앱 중 이름이 `s.name` 인 것. 지은 자리(`build/bin`)에서
+/// 띄워 쓰는 앱은 Spotlight 가 안 훑어 `mdfind` 로는 못 찾는다.
+pub fn locate(arena: std.mem.Allocator, io: Io, bundle_id: []const u8, s: platform.Spec) ?Installed {
+    const id = CFStringCreateWithBytes(null, bundle_id.ptr, @intCast(bundle_id.len), utf8_encoding, 0) orelse return null;
+    defer CFRelease(id);
+    const urls = LSCopyApplicationURLsForBundleIdentifier(id, null) orelse return null;
+    defer CFRelease(urls);
+    var i: isize = 0;
+    while (i < CFArrayGetCount(urls)) : (i += 1) {
+        var buf: [1024]u8 = undefined;
+        if (CFURLGetFileSystemRepresentation(CFArrayGetValueAtIndex(urls, i), 1, &buf, buf.len) == 0) continue;
+        const path = std.mem.sliceTo(&buf, 0);
+        if (!std.mem.eql(u8, std.fs.path.basename(path), s.name)) continue;
+        const dir = arena.dupe(u8, std.fs.path.dirname(path) orelse continue) catch return null;
+        const plist = std.fmt.allocPrint(arena, "{s}/{s}/Contents/Info.plist", .{ dir, s.name }) catch return null;
+        return .{ .dir = dir, .version = bundleVersion(arena, io, plist) orelse continue };
     }
     return null;
 }

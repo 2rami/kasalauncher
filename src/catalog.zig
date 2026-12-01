@@ -8,10 +8,12 @@ pub const default_json = @embedFile("catalog.json");
 pub const Package = enum { dmg, msi, zip };
 
 pub const MacOS = struct {
-    /// 릴리스 자산 이름 패턴. `*` 하나 이상이 아무 글자와 맞는다. 창구 앱은 창구의 플랫폼 이름(`darwin-arm64`).
-    asset: []const u8,
+    /// 릴리스 자산 이름 패턴. `*` 하나 이상이 아무 글자와 맞는다. 창구 앱은 창구의 플랫폼 이름(`darwin-arm64`). 로컬 앱은 없다.
+    asset: []const u8 = "",
     /// 설치될 `.app` 이름. 지우기·바꿔 넣기의 대상이라 `checkBundleName` 을 통과해야 한다.
     bundle: []const u8,
+    /// 있으면 응용 프로그램 폴더에 없을 때 LaunchServices 가 아는 이 번들 id 의 앱을 쓴다 — 지은 자리에서 그대로 쓰는 앱.
+    bundle_id: ?[]const u8 = null,
     /// 있으면 받은 앱의 서명 팀이 이것이어야 설치한다.
     team: ?[]const u8 = null,
     package: Package = .dmg,
@@ -49,6 +51,9 @@ pub const App = struct {
     channel: ?[]const u8 = null,
     tag_prefix: []const u8 = "v",
     prerelease: bool = false,
+    /// 받아 올 곳이 없는 앱(비공개 레포에서 손으로 지어 쓰는 것) — 깔려 있을 때만 줄이 서고 열기만 한다. 업데이트·설치·다른
+    /// 기기 보고에 끼지 않는다.
+    local: bool = false,
     macos: ?MacOS = null,
     windows: ?Windows = null,
 };
@@ -65,11 +70,15 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Catalog {
     if (!std.mem.eql(u8, cat.schema, schema)) return error.UnknownCatalogSchema;
     for (cat.apps) |app| {
         if (!validId(app.id)) return error.InvalidAppId;
-        if (app.channel) |c| {
+        if (app.local) {
+            if (app.channel != null or app.repo.len > 0 or app.windows != null) return error.InvalidLocalApp;
+        } else if (app.channel) |c| {
             if (!validChannel(c)) return error.InvalidChannel;
         } else if (!validRepo(app.repo)) return error.InvalidRepo;
         if (app.macos) |m| {
             try checkBundleName(m.bundle);
+            if (!app.local and m.asset.len == 0) return error.InvalidAsset;
+            if (m.bundle_id) |id| if (!validBundleId(id)) return error.InvalidBundleId;
             if (m.cli) |c| if (!plainName(c)) return error.InvalidCli;
             if (m.cli_dir) |d| if (!relativePath(d)) return error.InvalidCli;
             if (m.go_executable) |x| if (!plainName(x)) return error.InvalidExe;
@@ -81,6 +90,13 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Catalog {
             std.mem.indexOf(u8, w.exe, "..") != null or !std.mem.endsWith(u8, w.exe, ".exe")) return error.InvalidExe;
     }
     return cat;
+}
+
+/// `com.kasa.kasapet` 같은 역도메인 이름.
+fn validBundleId(id: []const u8) bool {
+    if (id.len == 0 or id.len > 120 or std.mem.indexOfScalar(u8, id, '.') == null) return false;
+    for (id) |c| if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '-')) return false;
+    return true;
 }
 
 fn validId(id: []const u8) bool {
@@ -206,4 +222,27 @@ test "번들 이름은 폴더 밖을 못 가리킨다" {
     try std.testing.expectError(error.InvalidBundleName, checkBundleName("../x.app"));
     try std.testing.expectError(error.InvalidBundleName, checkBundleName(".app"));
     try std.testing.expectError(error.InvalidBundleName, checkBundleName("Kasa"));
+}
+
+test "로컬 앱은 받을 곳 없이 서고, 받을 곳·윈도우 판은 달 수 없다" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const ok = try parse(arena,
+        \\{"schema":"kasalauncher-catalog/1","apps":[{"id":"kasapet","name":"카사펫","local":true,
+        \\"macos":{"bundle":"kasapet.app","bundle_id":"com.kasa.kasapet"}}]}
+    );
+    try std.testing.expect(ok.apps[0].local and ok.apps[0].macos.?.asset.len == 0);
+    try std.testing.expectError(error.InvalidLocalApp, parse(arena,
+        \\{"schema":"kasalauncher-catalog/1","apps":[{"id":"kasapet","name":"카사펫","local":true,"repo":"2rami/kasapet",
+        \\"macos":{"bundle":"kasapet.app"}}]}
+    ));
+    try std.testing.expectError(error.InvalidAsset, parse(arena,
+        \\{"schema":"kasalauncher-catalog/1","apps":[{"id":"kasapet","name":"카사펫","repo":"2rami/kasapet",
+        \\"macos":{"bundle":"kasapet.app"}}]}
+    ));
+    try std.testing.expectError(error.InvalidBundleId, parse(arena,
+        \\{"schema":"kasalauncher-catalog/1","apps":[{"id":"kasapet","name":"카사펫","local":true,
+        \\"macos":{"bundle":"kasapet.app","bundle_id":"../x"}}]}
+    ));
 }
