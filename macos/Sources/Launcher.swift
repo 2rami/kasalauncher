@@ -71,8 +71,10 @@ struct LauncherState: Decodable, Equatable {
     let error: String
     let apps: [AppItem]
     let fleet: FleetState?
+    /// 엔진이 런처 번들을 새 판으로 바꿔 넣었으면 그 `.app`.
+    let restart: String?
 
-    static let empty = LauncherState(os: "macos", checking: true, checked_at_ms: 0, error: "", apps: [], fleet: nil)
+    static let empty = LauncherState(os: "macos", checking: true, checked_at_ms: 0, error: "", apps: [], fleet: nil, restart: nil)
 
     var updates: [AppItem] { apps.filter { $0.status == .update_available } }
     var busy: Bool { checking || apps.contains { $0.busy } }
@@ -92,6 +94,7 @@ final class Launcher {
     private let engine: OpaquePointer?
     private var timer: Timer?
     private var lastAutoCheck = Date()
+    private var relaunching = false
     private static let autoCheckEvery: TimeInterval = 30 * 60
 
     init() {
@@ -105,6 +108,8 @@ final class Launcher {
         ]
         if let dir = env["KASALAUNCHER_APPS_DIR"], !dir.isEmpty { options["apps_dir"] = dir }
         if let gateway = env["KASALAUNCHER_GATEWAY"], !gateway.isEmpty { options["gateway"] = gateway }
+        // 설치된 번들로 떴을 때만 스스로 업데이트한다 — 시험용으로 따로 띄운 실행이 사람의 런처를 바꿔 넣지 않게.
+        if env["KASALAUNCHER_CONFIG_DIR"] == nil { options["self_bundle"] = Bundle.main.bundlePath }
         let json = (try? JSONSerialization.data(withJSONObject: options)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         engine = kl_create(json)
         poll()
@@ -179,12 +184,27 @@ final class Launcher {
             if next.apps.map(\.installed) != state.apps.map(\.installed) { IconCache.forget() }
             state = next
         }
+        if let path = state.restart, !relaunching {
+            relaunching = true
+            relaunch(path)
+        }
         if !state.busy, Date().timeIntervalSince(lastAutoCheck) > Self.autoCheckEvery {
             refresh()
             return
         }
         let signingIn = state.fleet?.state == "signing_in"
         schedule(fast: state.busy || signingIn || state.remoteBusy || state.apps.contains { $0.phase == .waiting_quit })
+    }
+
+    /// 새 판을 따로 띄우고, 뜨면 이 옛 판이 끝난다. 못 띄우면 옛 판이 그대로 남는다.
+    private func relaunch(_ path: String) {
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: config) { _, error in
+            DispatchQueue.main.async {
+                if error == nil { NSApp.terminate(nil) }
+            }
+        }
     }
 
     private func schedule(fast: Bool) {

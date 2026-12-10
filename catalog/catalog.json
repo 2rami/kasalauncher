@@ -139,6 +139,20 @@
         "bundle": "kasapet.app",
         "bundle_id": "com.kasa.kasapet"
       }
+    },
+    {
+      "id": "kasalauncher",
+      "name": "카사런처",
+      "name_en": "KasaLauncher",
+      "repo": "2rami/kasalauncher",
+      "tag_prefix": "v",
+      "prerelease": false,
+      "launcher": true,
+      "macos": {
+        "asset": "KasaLauncher-*-macos-arm64.dmg",
+        "bundle": "KasaLauncher.app",
+        "team": "L366799VND"
+      }
     }
   ]
 }

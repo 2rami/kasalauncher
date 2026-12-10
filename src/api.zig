@@ -30,6 +30,8 @@ fn create(options_json: ?[*:0]const u8) !*Handle {
         gateway: ?[]const u8 = null,
         /// 화면 언어(`ko`·`en`…). 맥 화면이 시스템 언어로 골라 넘긴다.
         lang: ?[]const u8 = null,
+        /// 돌고 있는 런처 `.app` — 맥 화면이 `Bundle.main` 으로 넘긴다. 있어야 스스로 업데이트한다.
+        self_bundle: ?[]const u8 = null,
     };
     const text = std.mem.span(options_json orelse return error.MissingOptions);
     const parsed = try std.json.parseFromSlice(Raw, gpa, text, .{ .ignore_unknown_fields = true });
@@ -44,6 +46,7 @@ fn create(options_json: ?[*:0]const u8) !*Handle {
         .cache_dir = parsed.value.cache_dir,
         .home = parsed.value.home,
         .lang = brand.detect(parsed.value.lang),
+        .self_bundle = parsed.value.self_bundle,
     });
     errdefer h.eng.destroy();
     var names: std.heap.ArenaAllocator = .init(gpa);

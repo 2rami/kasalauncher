@@ -52,6 +52,8 @@ pub const Options = struct {
     home: []const u8,
     catalog_json: []const u8 = catalog.default_json,
     lang: brand.Lang = .ko,
+    /// 돌고 있는 런처의 `.app`. 있어야 런처가 스스로 업데이트한다 — 개발 실행·시험엔 없다.
+    self_bundle: ?[]const u8 = null,
 };
 
 /// 한꺼번에 받는 앱 수. 카탈로그가 여섯 남짓이라 거의 다 함께 받고, GitHub 다운로드 한도에도 안 닿는다.
@@ -84,6 +86,9 @@ pub const Engine = struct {
     jobs: Io.Group = .init,
     running: usize = 0,
     swap: Io.Mutex = .init,
+    self_bundle: []const u8 = "",
+    /// 런처가 제 번들을 새 판으로 바꿔 넣었으면 그 `.app` — 화면이 그것을 띄우고 스스로 끝난다.
+    restart: Text(1024) = .{},
     /// 로그인했으면 내 기기들 묶음. 상태 JSON 에 같이 싣는다.
     fleet: ?*fleet.Fleet = null,
 
@@ -109,6 +114,7 @@ pub const Engine = struct {
         e.apps = try a.alloc(AppState, e.cat.apps.len);
         for (e.apps) |*s| s.* = .{};
         e.cache_dir = try a.dupe(u8, options.cache_dir);
+        if (options.self_bundle) |b| e.self_bundle = try a.dupe(u8, b);
         e.home = try a.dupe(u8, options.home);
         if (options.apps_dir) |d| {
             const dir = try a.dupe(u8, d);
@@ -224,8 +230,8 @@ pub const Engine = struct {
             defer arena_state.deinit();
             const arena = arena_state.allocator();
 
-            const s = platform.spec(app);
-            const installed = if (s) |sp| platform.findInstalled(arena, e.io, e.dirs, sp) else null;
+            const s = if (app.launcher) e.selfSpec(app) else platform.spec(app);
+            const installed = if (s) |sp| platform.findInstalled(arena, e.io, if (app.launcher) &.{std.fs.path.dirname(e.self_bundle) orelse ""} else e.dirs, sp) else null;
             var latest: ?github.Latest = null;
             var failure: ?anyerror = null;
             if (s) |sp| if (!app.local) {
@@ -272,14 +278,22 @@ pub const Engine = struct {
             else
                 .up_to_date;
             st.message.set("");
-            // 창구 앱의 실패는 그 줄에만 — GitHub 한도 같은 판 전체 알림과 섞지 않는다.
-            if (failure) |err| if (app.channel != null) st.message.set(e.look.t(errKey(err))) else e.last_error.set(e.look.t(errKey(err)));
+            // 창구 앱의 실패는 그 줄에만 — GitHub 한도 같은 판 전체 알림과 섞지 않는다. 런처 자신은 줄이 안 보이니 남기지 않는다.
+            if (failure) |err| if (app.launcher) {} else if (app.channel != null) st.message.set(e.look.t(errKey(err))) else e.last_error.set(e.look.t(errKey(err)));
+            if (app.launcher and st.status == .update_available) e.enqueueLocked(i) catch {};
         }
 
         e.mutex.lockUncancelable(e.io);
         defer e.mutex.unlock(e.io);
         e.checking = false;
         e.checked_at_ms = Io.Timestamp.now(e.io, .real).toMilliseconds();
+    }
+
+    /// 런처 자신의 설치 규칙 — 돌고 있는 번들이 카탈로그의 그 이름일 때만. 아니면(개발 실행) 스스로 안 바꾼다.
+    fn selfSpec(e: *const Engine, app: catalog.App) ?platform.Spec {
+        const sp = platform.spec(app) orelse return null;
+        if (e.self_bundle.len == 0 or !std.mem.eql(u8, std.fs.path.basename(e.self_bundle), sp.name)) return null;
+        return sp;
     }
 
     fn installTask(e: *Engine, i: usize) void {
@@ -296,7 +310,7 @@ pub const Engine = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const app = e.cat.apps[i];
-        const sp = platform.spec(app) orelse return e.finish(i, error.UnsupportedPlatform);
+        const sp = (if (app.launcher) e.selfSpec(app) else platform.spec(app)) orelse return e.finish(i, error.UnsupportedPlatform);
 
         e.mutex.lockUncancelable(e.io);
         const st = &e.apps[i];
@@ -310,7 +324,7 @@ pub const Engine = struct {
 
         // 스스로 업데이트하는 앱이 돌고 있으면 바꿔 끼우지 않고 깨우기만 한다 — 앱의 바꿔 끼우기 도우미와 둘이 같은 폴더를 다투지 않게.
         // 스스로 못 하는 옛 판이면 거절하니, 그때는 받아 두고 꺼지기를 기다린다.
-        if (app.channel != null and installed_dir.len > 0 and platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
+        if (!app.launcher and app.channel != null and installed_dir.len > 0 and platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
             if (platform.askSelfUpdate(e.gpa, e.io, e.home, dest_dir, sp)) |_| return e.note(i, e.look.t("self_update_note")) else |_| {}
         }
 
@@ -321,7 +335,8 @@ pub const Engine = struct {
         const package = std.fs.path.join(arena, &.{ downloads, asset_name }) catch return e.finish(i, error.OutOfMemory);
         download.fetchVerified(e.gpa, e.io, url, package, digest, &st.progress) catch |err| return e.finish(i, err);
 
-        if (platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
+        // 런처는 늘 돌고 있다 — 꺼지기를 기다리지 않고 바꿔 넣은 뒤 새 판으로 다시 뜬다(바꿔 넣는 동안 이 프로세스는 옛 파일로 산다).
+        if (!app.launcher and platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
             e.mutex.lockUncancelable(e.io);
             defer e.mutex.unlock(e.io);
             st.phase = .waiting_quit;
@@ -332,6 +347,12 @@ pub const Engine = struct {
         defer e.swap.unlock(e.io);
         e.setPhase(i, .installing);
         platform.install(e.gpa, e.io, sp, .{ .package = package, .dest_dir = dest_dir, .work_dir = work_dir, .home = e.home }) catch |err| return e.finish(i, err);
+        if (app.launcher) {
+            const fresh = platform.appPath(arena, dest_dir, sp) catch return e.finish(i, error.OutOfMemory);
+            e.mutex.lockUncancelable(e.io);
+            e.restart.set(fresh);
+            e.mutex.unlock(e.io);
+        }
         e.finish(i, null);
         e.requestRefresh();
     }
@@ -410,8 +431,9 @@ pub const Engine = struct {
             paths.deinit(gpa);
         }
         for (e.apps, e.cat.apps) |*st, app| {
-            // 받아 올 곳이 없는 앱은 깔린 기기에만 선다 — 「설치」를 내밀 수 없다.
+            // 받아 올 곳이 없는 앱은 깔린 기기에만 선다 — 「설치」를 내밀 수 없다. 런처 자신은 줄로 안 세운다.
             if (app.local and st.status != .local) continue;
+            if (app.launcher) continue;
             const total = st.progress.total.load(.monotonic);
             const done = st.progress.done.load(.monotonic);
             var path: ?[]const u8 = null;
@@ -442,6 +464,7 @@ pub const Engine = struct {
             .@"error" = e.last_error.get(),
             .apps = views.items,
             .fleet = FleetView{ .f = e.fleet },
+            .restart = if (e.restart.len > 0) e.restart.get() else null,
         }, .{});
     }
 
@@ -467,7 +490,7 @@ pub const Engine = struct {
         defer reports.deinit(gpa);
         for (e.apps, e.cat.apps) |*st, app| {
             // 다른 기기에서 손댈 수 없는 앱이라 올리지 않는다.
-            if (app.local) continue;
+            if (app.local or app.launcher) continue;
             const total = st.progress.total.load(.monotonic);
             const done = st.progress.done.load(.monotonic);
             const fraction: f64 = if (st.phase == .downloading and total > 0) @as(f64, @floatFromInt(done)) / @as(f64, @floatFromInt(total)) else 0;

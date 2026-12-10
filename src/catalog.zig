@@ -54,6 +54,8 @@ pub const App = struct {
     /// 받아 올 곳이 없는 앱(비공개 레포에서 손으로 지어 쓰는 것) — 깔려 있을 때만 줄이 서고 열기만 한다. 업데이트·설치·다른
     /// 기기 보고에 끼지 않는다.
     local: bool = false,
+    /// 런처 자신. 화면 목록에 서지 않고, 새 판이 나오면 묻지 않고 받아 제 번들을 바꿔 넣은 뒤 새 판으로 다시 뜬다.
+    launcher: bool = false,
     macos: ?MacOS = null,
     windows: ?Windows = null,
 };

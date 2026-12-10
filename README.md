@@ -72,6 +72,16 @@
   스스로 업데이트를 못 하는 옛 판이 그 명령을 거절하면 받아 두고 꺼지기를 기다린다.
 - 깔린 판은 맥은 실행 파일의 Go 빌드 기록(`vcs.time`), Windows 는 `BUILD.json` 의 `source_time` 에서 읽는다.
 
+## 런처 자신의 업데이트(맥)
+
+런처는 카탈로그의 `"launcher": true` 줄(이 레포의 GitHub 릴리스)로 스스로를 본다. 화면 목록엔 안 서고, 확인(켤 때·30분마다)에서
+새 판이 보이면 묻지 않고 받아 sha256·서명 팀(`L366799VND`)을 확인한 뒤 돌고 있는 번들 자리에 바꿔 넣고(옛 판은
+`.KasaLauncher.app.previous`), 새 판을 띄운 뒤 끝난다. 설치된 번들로 떴을 때만 한다 — 화면이 `Bundle.main` 을 넘기고,
+`KASALAUNCHER_CONFIG_DIR` 로 띄운 시험 실행은 넘기지 않는다. Windows 런처는 아직 스스로 바꾸지 않는다.
+
+올리기: `build.zig.zon` 의 `.version` 을 올려 커밋하고 `macos/release.sh` — Developer ID 로 서명·공증한 dmg 를 `v<판>` 릴리스로 올린다
+(서명 인증서와 공증 프로필 `AC_NOTARY` 가 있는 맥에서).
+
 ## 빌드
 
 Zig 0.17 이 필요하다.
