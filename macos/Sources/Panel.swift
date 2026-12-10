@@ -141,6 +141,13 @@ private struct AppRow: View {
     var body: some View {
         HStack(spacing: 12) {
             AppGlyph(item: item, size: 40)
+                .contentShape(Rectangle())
+                .onTapGesture { if item.installed != nil { open() } }
+                .onHover { inside in
+                    guard item.installed != nil else { return }
+                    if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                }
+                .help(item.installed != nil ? T("open_hint", item.name) : "")
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(item.name)
@@ -166,7 +173,6 @@ private struct AppRow: View {
         .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
         .onHover { hover = $0 }
         .onTapGesture(count: 2) { if item.installed != nil { open() } }
-        .help(item.installed != nil ? T("open_hint", item.name) : "")
     }
 
     @ViewBuilder private var detail: some View {
@@ -243,15 +249,14 @@ private struct RowAction: View {
         case (.not_installed, _):
             Pill(title: T("install"), filled: false, action: install)
         case (.local, _):
-            Pill(title: T("open"), filled: false, action: open)
+            Color.clear.frame(width: 64, height: 1)
         case (.failed, _) where item.latest != nil:
             Pill(title: T("retry"), filled: false, action: install)
         case (.up_to_date, _):
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 16))
-                .foregroundStyle(Theme.good)
+            Text(T("up_to_date_short"))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.subtext)
                 .frame(width: 64, alignment: .trailing)
-                .help(T("up_to_date"))
         case (.unknown, _):
             Text(T("unknown_short"))
                 .font(.system(size: 11.5, weight: .medium))

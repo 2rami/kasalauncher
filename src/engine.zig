@@ -54,6 +54,9 @@ pub const Options = struct {
     lang: brand.Lang = .ko,
 };
 
+/// 한꺼번에 받는 앱 수. 카탈로그가 여섯 남짓이라 거의 다 함께 받고, GitHub 다운로드 한도에도 안 닿는다.
+const max_parallel = 4;
+
 pub const Engine = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -76,6 +79,11 @@ pub const Engine = struct {
     refresh_wanted: bool = true,
     stop: std.atomic.Value(bool) = .init(false),
     worker: ?Io.Future(void) = null,
+    /// 받기·설치 중인 앱들. 받기는 앱마다 따로 돌고(한 앱이 수백 MB 라 차례로 받으면 「모두 업데이트」가 앱 수만큼 길었다),
+    /// 바꿔 넣기만 `swap` 으로 하나씩 한다 — Windows MSI 는 둘이 동시에 못 돈다.
+    jobs: Io.Group = .init,
+    running: usize = 0,
+    swap: Io.Mutex = .init,
     /// 로그인했으면 내 기기들 묶음. 상태 JSON 에 같이 싣는다.
     fleet: ?*fleet.Fleet = null,
 
@@ -125,6 +133,7 @@ pub const Engine = struct {
     pub fn destroy(e: *Engine) void {
         e.stop.store(true, .release);
         if (e.worker) |*w| w.await(e.io);
+        e.jobs.cancel(e.io);
         e.arena.deinit();
         e.gpa.destroy(e);
     }
@@ -179,17 +188,24 @@ pub const Engine = struct {
             e.mutex.lockUncancelable(e.io);
             const want_refresh = e.refresh_wanted;
             e.refresh_wanted = false;
-            const next: ?usize = if (e.queue_len > 0) blk: {
+            const next: ?usize = if (e.queue_len > 0 and e.running < max_parallel) blk: {
                 const i = e.queue[0];
                 std.mem.copyForwards(usize, e.queue[0 .. e.queue_len - 1], e.queue[1..e.queue_len]);
                 e.queue_len -= 1;
+                e.running += 1;
                 break :blk i;
             } else null;
             e.mutex.unlock(e.io);
 
             if (want_refresh) e.refresh();
-            if (next) |i| e.installOne(i);
+            // 스레드를 못 얻으면 이 일꾼이 직접 한다 — 예전처럼 차례로.
+            if (next) |i| e.jobs.concurrent(e.io, installTask, .{ e, i }) catch installTask(e, i);
             e.retryWaiting();
+            // 다 끝난 묶음의 자원을 걷는다. 새 일은 이 일꾼만 띄우니 0 을 본 뒤 끼어들 일이 없다.
+            e.mutex.lockUncancelable(e.io);
+            const idle = e.running == 0;
+            e.mutex.unlock(e.io);
+            if (idle) e.jobs.await(e.io) catch {};
             if (!want_refresh and next == null) e.io.sleep(.fromMilliseconds(250), .awake) catch {};
         }
     }
@@ -266,6 +282,15 @@ pub const Engine = struct {
         e.checked_at_ms = Io.Timestamp.now(e.io, .real).toMilliseconds();
     }
 
+    fn installTask(e: *Engine, i: usize) void {
+        defer {
+            e.mutex.lockUncancelable(e.io);
+            e.running -= 1;
+            e.mutex.unlock(e.io);
+        }
+        e.installOne(i);
+    }
+
     fn installOne(e: *Engine, i: usize) void {
         var arena_state: std.heap.ArenaAllocator = .init(e.gpa);
         defer arena_state.deinit();
@@ -303,6 +328,8 @@ pub const Engine = struct {
             st.message.set(e.look.t("quit_to_swap"));
             return;
         }
+        e.swap.lockUncancelable(e.io);
+        defer e.swap.unlock(e.io);
         e.setPhase(i, .installing);
         platform.install(e.gpa, e.io, sp, .{ .package = package, .dest_dir = dest_dir, .work_dir = work_dir, .home = e.home }) catch |err| return e.finish(i, err);
         e.finish(i, null);
