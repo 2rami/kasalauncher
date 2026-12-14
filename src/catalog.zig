@@ -6,6 +6,19 @@ pub const default_json = @embedFile("catalog.json");
 
 /// `dmg`·`msi` 는 설치 파일, `zip` 은 앱을 통째로 묶은 것(창구 앱).
 pub const Package = enum { dmg, msi, zip };
+pub const ReleaseChannel = enum {
+    stable,
+    preview,
+
+    pub fn jsonParse(arena: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !ReleaseChannel {
+        const token = try source.nextAllocMax(arena, .alloc_if_needed, options.max_value_len.?);
+        const name = switch (token) {
+            .string, .allocated_string => |s| s,
+            else => return error.UnexpectedToken,
+        };
+        return std.meta.stringToEnum(ReleaseChannel, name) orelse error.InvalidEnumTag;
+    }
+};
 
 pub const MacOS = struct {
     /// 릴리스 자산 이름 패턴. `*` 하나 이상이 아무 글자와 맞는다. 창구 앱은 창구의 플랫폼 이름(`darwin-arm64`). 로컬 앱은 없다.
@@ -49,8 +62,9 @@ pub const App = struct {
     repo: []const u8 = "",
     /// 있으면 GitHub 대신 이 주소(`https://호스트`)의 업데이트 창구에서 최신 판을 읽는다.
     channel: ?[]const u8 = null,
+    /// 서명된 업데이트 매니페스트만 사용한다.
+    manifest: bool = false,
     tag_prefix: []const u8 = "v",
-    prerelease: bool = false,
     /// 받아 올 곳이 없는 앱(비공개 레포에서 손으로 지어 쓰는 것) — 깔려 있을 때만 줄이 서고 열기만 한다. 업데이트·설치·다른
     /// 기기 보고에 끼지 않는다.
     local: bool = false,
@@ -58,6 +72,10 @@ pub const App = struct {
     launcher: bool = false,
     macos: ?MacOS = null,
     windows: ?Windows = null,
+
+    pub fn selectableChannel(app: App) bool {
+        return !app.local and !app.launcher and app.channel == null;
+    }
 };
 
 pub const Catalog = struct {
@@ -72,11 +90,12 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Catalog {
     if (!std.mem.eql(u8, cat.schema, schema)) return error.UnknownCatalogSchema;
     for (cat.apps) |app| {
         if (!validId(app.id)) return error.InvalidAppId;
+        if (app.manifest and (!app.selectableChannel() or app.repo.len != 0)) return error.InvalidManifestApp;
         if (app.local) {
             if (app.channel != null or app.repo.len > 0 or app.windows != null) return error.InvalidLocalApp;
         } else if (app.channel) |c| {
             if (!validChannel(c)) return error.InvalidChannel;
-        } else if (!validRepo(app.repo)) return error.InvalidRepo;
+        } else if (!app.manifest and !validRepo(app.repo)) return error.InvalidRepo;
         if (app.macos) |m| {
             try checkBundleName(m.bundle);
             if (!app.local and m.asset.len == 0) return error.InvalidAsset;

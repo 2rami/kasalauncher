@@ -7,6 +7,7 @@ const engine = @import("engine.zig");
 const fleet = @import("fleet.zig");
 const platform = @import("platform.zig");
 const brand = @import("brand.zig");
+const catalog = @import("catalog.zig");
 
 const L = std.unicode.utf8ToUtf16LeStringLiteral;
 const class_name = L("KasaLauncherPanel");
@@ -23,6 +24,7 @@ const AppView = struct {
     latest: ?[]const u8 = null,
     status: engine.Status,
     phase: engine.Phase,
+    channel: ?catalog.ReleaseChannel = null,
     progress: ?f64 = null,
     size: u64 = 0,
     path: ?[]const u8 = null,
@@ -197,7 +199,7 @@ const Palette = struct {
     }
 };
 
-const Action = union(enum) { refresh, update_all, everywhere, install: usize, row: usize, menu, device_install: usize, login_google, login_github, cancel_login, open_terms, open_privacy };
+const Action = union(enum) { refresh, update_all, everywhere, install: usize, channel: usize, row: usize, menu, device_install: usize, login_google, login_github, cancel_login, open_terms, open_privacy };
 const Hit = struct { rect: w.RectF, action: Action };
 
 const Ui = struct {
@@ -272,7 +274,7 @@ pub fn main(init: std.process.Init) !void {
     const cache = init.environ_map.get("KASALAUNCHER_CACHE_DIR") orelse try std.fmt.allocPrint(init.arena.allocator(), "{s}\\KasaLauncher", .{local});
     const config = init.environ_map.get("KASALAUNCHER_CONFIG_DIR") orelse try std.fmt.allocPrint(init.arena.allocator(), "{s}\\KasaLauncher", .{local});
     const lang_hint = init.environ_map.get("KASALAUNCHER_LANG") orelse (if ((GetUserDefaultUILanguage() & 0x3FF) == 0x12) "ko" else "en");
-    const eng = try engine.Engine.create(gpa, io, .{ .cache_dir = cache, .home = home, .lang = brand.detect(lang_hint) });
+    const eng = try engine.Engine.create(gpa, io, .{ .cache_dir = cache, .config_dir = config, .home = home, .lang = brand.detect(lang_hint) });
     defer eng.destroy();
     const fl = try fleet.Fleet.create(gpa, io, eng, .{
         .gateway = init.environ_map.get("KASALAUNCHER_GATEWAY") orelse fleet.default_gateway,
@@ -473,6 +475,7 @@ fn act(a: Action) void {
         .install => |i| if (ui.state()) |st| {
             if (i < st.apps.len) ui.eng.requestInstall(st.apps[i].id) catch {};
         },
+        .channel => |i| selectChannel(i),
         .row => {},
         .menu => panelMenu(),
     }
@@ -954,7 +957,7 @@ fn drawPanel(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, width_px: f32) void {
 
 fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.RectF) void {
     const p = ui.pal();
-    const hovered = isHover(.{ .row = i }) or isHover(.{ .install = i });
+    const hovered = isHover(.{ .row = i }) or isHover(.{ .install = i }) or isHover(.{ .channel = i });
     fillRound(g, r, ui.s(10), if (hovered) p.card_hover else p.card);
     addHit(r, .{ .row = i });
 
@@ -965,11 +968,11 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
     } else if (!drawAppIcon(g, hdc, a, icon)) drawMonogram(g, f, a, icon);
 
     const tx = icon.x + icon.w + ui.s(12);
-    const tw = r.w - (tx - r.x) - ui.s(84);
+    const tw = r.w - (tx - r.x) - ui.s(if (a.channel != null) 164 else 84);
     const name_w = measure(g, a.name, f.name);
     text(g, a.name, f.name, p.text, .{ .x = tx, .y = r.y + ui.s(9), .w = tw, .h = ui.s(19) }, .near);
     if (a.status == .up_to_date) if (a.installed) |v| {
-        text(g, v, f.small, p.sub, .{ .x = tx + name_w + ui.s(4), .y = r.y + ui.s(10.5), .w = ui.s(80), .h = ui.s(17) }, .near);
+        text(g, v, f.small, p.sub, .{ .x = tx + name_w + ui.s(4), .y = r.y + ui.s(10.5), .w = @max(0, tw - name_w - ui.s(4)), .h = ui.s(17) }, .near);
     };
 
     const detail_rect: w.RectF = .{ .x = tx, .y = r.y + ui.s(29), .w = tw, .h = ui.s(17) };
@@ -1000,7 +1003,7 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
             const ay = detail_rect.y + ui.s(8.5);
             line(g, &.{ .{ .x = ax, .y = ay }, .{ .x = ax + ui.s(8), .y = ay } }, ui.s(1.3), p.sub);
             line(g, &.{ .{ .x = ax + ui.s(5), .y = ay - ui.s(3) }, .{ .x = ax + ui.s(8), .y = ay }, .{ .x = ax + ui.s(5), .y = ay + ui.s(3) } }, ui.s(1.3), p.sub);
-            text(g, a.latest.?, f.small, p.accent, .{ .x = ax + ui.s(13), .y = detail_rect.y, .w = tw, .h = detail_rect.h }, .near);
+            text(g, a.latest.?, f.small, p.accent, .{ .x = ax + ui.s(13), .y = detail_rect.y, .w = @max(0, tx + tw - ax - ui.s(13)), .h = detail_rect.h }, .near);
         } else {
             const line_text = if (a.status == .not_installed and a.size > 0)
                 std.fmt.bufPrint(&buf, "{s} · {s}", .{ a.tagline, sizeText(a.size, buf[100..]) }) catch a.tagline
@@ -1011,6 +1014,18 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
     }
 
     const pill: w.RectF = .{ .x = r.x + r.w - ui.s(10 + 64), .y = r.y + ui.s(16), .w = ui.s(64), .h = ui.s(26) };
+    if (a.channel) |selected| {
+        const action: Action = .{ .channel = i };
+        const button: w.RectF = .{ .x = pill.x - ui.s(80), .y = pill.y, .w = ui.s(74), .h = pill.h };
+        const enabled = a.phase != .installing;
+        fillRound(g, button, ui.s(6), if (enabled and isHover(action)) p.accent_soft else p.hairline);
+        const label: w.RectF = .{ .x = button.x + ui.s(4), .y = button.y, .w = button.w - ui.s(19), .h = button.h };
+        text(g, ui.look.t(channelKey(selected)), f.small, p.sub, label, .center);
+        const x = button.x + button.w - ui.s(13);
+        const y = button.y + ui.s(11);
+        line(g, &.{ .{ .x = x, .y = y }, .{ .x = x + ui.s(3), .y = y + ui.s(3) }, .{ .x = x + ui.s(6), .y = y } }, ui.s(1.25), p.sub);
+        if (enabled) addHit(button, action);
+    }
     switch (a.phase) {
         .downloading, .queued, .verifying, .installing => drawSpinner(g, .{ .x = pill.x + pill.w - ui.s(20), .y = pill.y + ui.s(5), .w = ui.s(16), .h = ui.s(16) }, p.accent),
         else => switch (a.status) {
@@ -1023,6 +1038,39 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
             else => {},
         },
     }
+}
+
+fn channelKey(selected: catalog.ReleaseChannel) []const u8 {
+    return switch (selected) {
+        .stable => "channel_stable",
+        .preview => "channel_preview",
+    };
+}
+
+fn selectChannel(i: usize) void {
+    const st = ui.state() orelse return;
+    if (i >= st.apps.len) return;
+    const selected = st.apps[i].channel orelse return;
+    var id_buf: [40]u8 = undefined;
+    const id = st.apps[i].id;
+    if (id.len > id_buf.len) return;
+    @memcpy(id_buf[0..id.len], id);
+    const id_len = id.len;
+
+    var stable_buf: [32]u16 = undefined;
+    var preview_buf: [32]u16 = undefined;
+    const stable = wideZ(&stable_buf, ui.look.t("channel_stable")) orelse return;
+    const preview = wideZ(&preview_buf, ui.look.t("channel_preview")) orelse return;
+    const choice = popupMenu(&.{
+        .{ .id = 1, .text = stable, .checked = selected == .stable },
+        .{ .id = 2, .text = preview, .checked = selected == .preview },
+    });
+    const channel: catalog.ReleaseChannel = switch (choice) {
+        1 => .stable,
+        2 => .preview,
+        else => return,
+    };
+    ui.eng.setChannel(id_buf[0..id_len], channel) catch {};
 }
 
 // --- 내 기기 ---
@@ -1392,6 +1440,7 @@ fn sameAction(a: ?Action, b: ?Action) bool {
     if (a == null or b == null) return a == null and b == null;
     return switch (a.?) {
         .install => |i| b.? == .install and b.?.install == i,
+        .channel => |i| b.? == .channel and b.?.channel == i,
         .device_install => |i| b.? == .device_install and b.?.device_install == i,
         .row => |i| b.? == .row and b.?.row == i,
         else => std.meta.activeTag(a.?) == std.meta.activeTag(b.?),

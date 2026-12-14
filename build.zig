@@ -100,6 +100,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }) });
         embed(b, t.root_module);
+        if (std.mem.eql(u8, file, "src/fleet.zig")) linkMac(b, t.root_module, target);
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 }

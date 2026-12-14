@@ -35,7 +35,8 @@ struct PanelView: View {
 
             VStack(spacing: 6) {
                 ForEach(state.apps) { item in
-                    AppRow(item: item, install: { launcher.install(item) }, open: { launcher.open(item) })
+                    AppRow(item: item, install: { launcher.install(item) }, open: { launcher.open(item) },
+                           setChannel: { launcher.setChannel($0, for: item) })
                 }
                 if state.apps.isEmpty {
                     ForEach(0..<3, id: \.self) { _ in PlaceholderRow() }
@@ -136,6 +137,7 @@ private struct AppRow: View {
     let item: AppItem
     let install: () -> Void
     let open: () -> Void
+    let setChannel: (AppItem.Channel) -> Void
     @State private var hover = false
 
     var body: some View {
@@ -162,6 +164,30 @@ private struct AppRow: View {
                 detail
             }
             Spacer(minLength: 8)
+            if let selected = item.channel {
+                Menu {
+                    ForEach(AppItem.Channel.allCases, id: \.self) { channel in
+                        Button {
+                            setChannel(channel)
+                        } label: {
+                            if selected == channel {
+                                Label(channel.title, systemImage: "checkmark")
+                            } else {
+                                Text(channel.title)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(selected.title)
+                        .font(.system(size: 11))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(T("update_channel"))
+                .accessibilityLabel(T("update_channel"))
+                .accessibilityValue(selected.title)
+                .disabled(item.phase == .installing)
+            }
             RowAction(item: item, install: install, open: open)
         }
         .padding(.horizontal, 10)

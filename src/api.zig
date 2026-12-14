@@ -6,6 +6,7 @@ const engine = @import("engine.zig");
 const fleet = @import("fleet.zig");
 const platform = @import("platform.zig");
 const brand = @import("brand.zig");
+const catalog = @import("catalog.zig");
 
 const gpa = std.heap.c_allocator;
 
@@ -44,6 +45,7 @@ fn create(options_json: ?[*:0]const u8) !*Handle {
     h.eng = try engine.Engine.create(gpa, h.threaded.io(), .{
         .apps_dir = parsed.value.apps_dir,
         .cache_dir = parsed.value.cache_dir,
+        .config_dir = parsed.value.config_dir,
         .home = parsed.value.home,
         .lang = brand.detect(parsed.value.lang),
         .self_bundle = parsed.value.self_bundle,
@@ -77,6 +79,12 @@ export fn kl_refresh(h: *Handle) void {
 /// 0 이면 줄에 섰다.
 export fn kl_install(h: *Handle, app_id: [*:0]const u8) c_int {
     h.eng.requestInstall(std.mem.span(app_id)) catch return -1;
+    return 0;
+}
+
+export fn kl_set_channel(h: *Handle, app_id: [*:0]const u8, channel_name: [*:0]const u8) c_int {
+    const selected = std.meta.stringToEnum(catalog.ReleaseChannel, std.mem.span(channel_name)) orelse return -1;
+    h.eng.setChannel(std.mem.span(app_id), selected) catch return -1;
     return 0;
 }
 

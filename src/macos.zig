@@ -14,15 +14,25 @@ pub const Installed = struct {
 pub fn findInstalled(arena: std.mem.Allocator, io: Io, dirs: []const []const u8, s: platform.Spec) ?Installed {
     for (dirs) |dir| {
         const plist = std.fmt.allocPrint(arena, "{s}/{s}/Contents/Info.plist", .{ dir, s.name }) catch return null;
-        Io.Dir.accessAbsolute(io, plist, .{}) catch continue;
+        Io.Dir.accessAbsolute(io, plist, .{}) catch {
+            if (s.manifest) {
+                const path = platform.appPath(arena, dir, s) catch return null;
+                if (Io.Dir.accessAbsolute(io, path, .{})) |_| return .{ .dir = dir, .version = "" } else |_| {}
+            }
+            continue;
+        };
         if (s.go_executable) |exe| {
             const bin = std.fmt.allocPrint(arena, "{s}/{s}/Contents/MacOS/{s}", .{ dir, s.name, exe }) catch return null;
             const stamp = goBuildTime(arena, io, bin) catch continue;
             return .{ .dir = dir, .version = channel.commitVersion(arena, stamp) catch continue };
         }
-        return .{ .dir = dir, .version = bundleVersion(arena, io, plist) orelse continue };
+        return .{ .dir = dir, .version = bundleVersion(arena, io, plist) orelse if (s.manifest) "" else continue };
     }
     return null;
+}
+
+pub fn osVersion(arena: std.mem.Allocator, io: Io) ![]const u8 {
+    return std.mem.trim(u8, try runOk(arena, io, &.{ "/usr/bin/sw_vers", "-productVersion" }), " \r\n\t");
 }
 
 fn bundleVersion(arena: std.mem.Allocator, io: Io, plist: []const u8) ?[]const u8 {
@@ -111,7 +121,7 @@ pub fn isRunning(gpa: std.mem.Allocator, io: Io, app_path: []const u8) bool {
 }
 
 pub fn install(gpa: std.mem.Allocator, io: Io, s: platform.Spec, t: platform.Target) !void {
-    const opts: InstallOptions = .{ .dmg = t.package, .bundle = s.name, .team = s.team, .dest_dir = t.dest_dir, .work_dir = t.work_dir };
+    const opts: InstallOptions = .{ .dmg = t.package, .bundle = s.name, .team = s.team, .dest_dir = t.dest_dir, .work_dir = t.work_dir, .expected_version = t.expected_version };
     switch (s.package) {
         .zip => {
             try installZipApp(gpa, io, opts);
@@ -185,6 +195,7 @@ pub const InstallOptions = struct {
     dest_dir: []const u8,
     /// 이 앱 전용 작업 폴더. 디스크 이미지를 여기 붙인다.
     work_dir: []const u8,
+    expected_version: ?[]const u8 = null,
 };
 
 pub fn installDmg(gpa: std.mem.Allocator, io: Io, opts: InstallOptions) !void {
@@ -221,6 +232,11 @@ fn swapInto(arena: std.mem.Allocator, io: Io, src: []const u8, opts: InstallOpti
     const target = try std.fmt.allocPrint(arena, "{s}/{s}", .{ opts.dest_dir, opts.bundle });
     _ = try runOk(arena, io, &.{ "/usr/bin/ditto", src, incoming });
     if (opts.team) |team| try checkSignature(arena, io, incoming, team);
+    if (opts.expected_version) |want| {
+        const plist = try std.fs.path.join(arena, &.{ incoming, "Contents", "Info.plist" });
+        const got = bundleVersion(arena, io, plist) orelse return error.PackageVersionMismatch;
+        if (!std.mem.eql(u8, got, want)) return error.PackageVersionMismatch;
+    }
 
     const had_old = if (Io.Dir.accessAbsolute(io, target, .{})) |_| true else |_| false;
     if (had_old) {

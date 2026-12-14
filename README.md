@@ -15,8 +15,9 @@
 | 자리 | 내용 |
 |---|---|
 | `src/engine.zig` | 앱마다 설치된 판·최신 판·진행 상태. 뒤 일꾼이 확인하고, 받기는 앱마다 따로(넷까지) 돌리며 바꿔 넣기만 하나씩 한다(Windows MSI 는 동시에 못 돈다) |
-| `src/github.zig` | 최신 판은 각 앱의 GitHub 릴리스에서 읽는다. 응답과 ETag 를 캐시하고, 한도(무인증 시간당 60회)에 걸리면 캐시를 쓴다 |
-| `src/download.zig` | 받으면서 sha256 을 세고 GitHub 가 알려 준 값과 같을 때만 쓴다 |
+| `src/github.zig` | 전환 전 앱의 GitHub 릴리스를 읽는다. 응답과 ETag를 캐시하고, 한도(무인증 시간당 60회)에 걸리면 캐시를 쓴다 |
+| `src/manifest.zig` | 앱별 정식·미리보기 매니페스트의 Ed25519 서명과 자산 정보를 확인한다 |
+| `src/download.zig` | 설치 파일의 SHA-256을 확인한다. 서명 매니페스트의 자산은 크기와 자산 서명도 확인한다 |
 | `src/fleet.zig` | 내 기기 — 카사 계정 로그인, 이 기기 판 올리기, 다른 기기에 업데이트 맡기기 |
 | `src/relay.zig` | 카사 관문에 묻는 HTTP. 요청마다 마감을 둔다 |
 | `src/channel.zig` | GitHub 릴리스가 아닌 앱(카사브라우저)의 공개 업데이트 창구. 커밋 시각을 UTC 판 번호(`2026.11.27.0143`)로 바꾼다 |
@@ -31,6 +32,35 @@
 | `brand/` | 이름·색·문구 한 벌(`brand.json`)과 로그인 단추 로고. 맥·Windows 화면과 브라우저 로그인 완료 페이지(`src/callback.html`)가 같이 쓴다 |
 
 실행 중인 앱은 바꿔 넣지 않는다. 받아 둔 뒤 그 앱이 꺼지면 설치한다.
+
+## 업데이트 채널
+
+macOS와 Windows 런처의 앱 행에서 정식 또는 미리보기를 고른다. CLI에서도 `kasalauncher-cli channel kasaterm preview`로 고르고
+`kasalauncher-cli channel kasaterm`으로 현재 런처 선택을 읽는다. 런처에서 고르기 전에는 정식으로 확인한다.
+전환 전 GitHub 앱은 최근 릴리스 15개에서 정식은 일반 릴리스, 미리보기는 `prerelease: true`인 판만 확인한다.
+해당하는 플랫폼용 미리보기가 없으면 앱 행에 표시한다. 카사브라우저, 런처 자체와 로컬 앱은 각자의 업데이트 정책을 따르므로 채널 메뉴를 표시하지 않는다.
+
+카사텀은 `https://update.kasa.page/kasaterm/<stable|preview>.json`의 서명 매니페스트를 쓴다. 바깥 JSON의
+`key_id`는 `kasaterm-v1`이다. `payload`와 `signature`는 표준 패딩 Base64이며, Ed25519는 디코딩한 원본 UTF-8
+payload 바이트를 검증한다. payload의 `schema`는 `kasa-update/1`이다. 앱 ID, 선택 채널, 현재 플랫폼
+(`darwin-arm64`·`windows-amd64`), 자산 이름과 최소 OS를 확인한다. 앱 판 번호는 SemVer와
+`2026.11.27.0143` 같은 점으로 구분된 숫자 판을 지원한다. Windows의 최소 OS는 커널 버전
+(`10.0.19041`처럼 빌드 번호까지 포함 가능)을 쓴다. 카사텀은 기존 Sparkle 공개키로 `sparkle_ed25519`를
+설치 파일 바이트에 검증한다. 크기, SHA-256, 자산 서명 검사는 캐시에서 재사용한 설치 파일에도 적용된다.
+매니페스트 응답이나 검증이 실패하면 그 앱의 설치를 중단한다. 설치된 판보다 높은 판만 설치한다.
+
+### 앱에서 런처의 선택 읽기
+
+런처는 `config_dir/channels.json`을 같은 디렉터리의 임시 파일에서 원자적으로 교체한다. 문서 전체는 앱 ID에서
+`"stable"` 또는 `"preview"`로 대응하는 UTF-8 JSON 객체다. 예를 들어 `{"kasaterm":"preview"}`는 카사텀의 미리보기 선택이다.
+파일이나 앱 ID 키가 없으면 앱은 자체 설정을 따른다. 여러 앱의 키가 같이 있을 수 있다. 앱은 런처가 기록한 이 파일을 읽는다.
+
+- macOS 기본 `config_dir`은 `~/Library/Application Support/KasaLauncher`다.
+- Windows 기본 `config_dir`은 `%LOCALAPPDATA%\KasaLauncher`다.
+- 두 플랫폼 모두 `KASALAUNCHER_CONFIG_DIR`가 설정돼 있으면 그 경로를 쓴다.
+
+런처는 선택을 저장하면 해당 앱의 대기 중인 설치를 취소하고 채널을 다시 확인한다. 파일을 받는 중에도 선택을 바꿀 수 있다.
+설치 도구 실행이나 앱 교체가 시작된 경우 설치가 끝난 뒤 채널을 바꿀 수 있다.
 
 ## 내 기기
 

@@ -21,6 +21,12 @@ extern "advapi32" fn RegOpenKeyExW(key: HKEY, sub: [*:0]const u16, options: u32,
 extern "advapi32" fn RegEnumKeyExW(key: HKEY, index: u32, name: [*]u16, name_len: *u32, reserved: ?*u32, class: ?[*]u16, class_len: ?*u32, time: ?*anyopaque) callconv(.winapi) i32;
 extern "advapi32" fn RegGetValueW(key: HKEY, sub: ?[*:0]const u16, value: [*:0]const u16, flags: u32, kind: ?*u32, data: ?*anyopaque, size: ?*u32) callconv(.winapi) i32;
 extern "advapi32" fn RegCloseKey(key: HKEY) callconv(.winapi) i32;
+extern "msi" fn MsiOpenDatabaseW(path: [*:0]const u16, persist: ?[*:0]const u16, database: *u32) callconv(.winapi) u32;
+extern "msi" fn MsiDatabaseOpenViewW(database: u32, query: [*:0]const u16, view: *u32) callconv(.winapi) u32;
+extern "msi" fn MsiViewExecute(view: u32, record: u32) callconv(.winapi) u32;
+extern "msi" fn MsiViewFetch(view: u32, record: *u32) callconv(.winapi) u32;
+extern "msi" fn MsiRecordGetStringW(record: u32, field: u32, buf: [*]u16, len: *u32) callconv(.winapi) u32;
+extern "msi" fn MsiCloseHandle(handle: u32) callconv(.winapi) u32;
 
 const PROCESSENTRY32W = extern struct {
     dwSize: u32,
@@ -73,7 +79,12 @@ const uninstall_key = std.unicode.utf8ToUtf16LeStringLiteral("Software\\Microsof
 
 pub fn findInstalled(arena: std.mem.Allocator, io: Io, dirs: []const []const u8, s: platform.Spec) ?Installed {
     if (s.package == .zip) return findZipInstall(arena, io, dirs, s);
-    return findRegistered(arena, io, s.name);
+    return findRegistered(arena, io, s.name, s.manifest);
+}
+
+pub fn osVersion(arena: std.mem.Allocator) ![]const u8 {
+    const peb = std.os.windows.peb();
+    return std.fmt.allocPrint(arena, "{d}.{d}.{d}", .{ peb.OSMajorVersion, peb.OSMinorVersion, peb.OSBuildNumber });
 }
 
 /// zip 앱은 설치 목록에 없다 — 깔릴 만한 폴더의 `BUILD.json` 에서 커밋 시각을 읽는다. `dirs` 가 있으면(시험 격리) 그 안만 본다.
@@ -124,7 +135,7 @@ fn expandEnv(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
 }
 
 /// 같은 이름이 여럿 있으면(옛 설치가 남은 경우) 가장 높은 판을 쓴다.
-fn findRegistered(arena: std.mem.Allocator, io: Io, display_name: []const u8) ?Installed {
+fn findRegistered(arena: std.mem.Allocator, io: Io, display_name: []const u8, signed_feed: bool) ?Installed {
     var best: ?Installed = null;
     const roots = [_]struct { root: HKEY, sam: u32 }{
         .{ .root = HKEY_CURRENT_USER, .sam = KEY_READ },
@@ -144,7 +155,7 @@ fn findRegistered(arena: std.mem.Allocator, io: Io, display_name: []const u8) ?I
             const sub: [*:0]const u16 = name[0..len :0];
             const shown = readString(arena, key, sub, "DisplayName") orelse continue;
             if (!std.mem.eql(u8, shown, display_name)) continue;
-            const version = readString(arena, key, sub, "DisplayVersion") orelse continue;
+            const version = readString(arena, key, sub, "DisplayVersion") orelse if (signed_feed) "" else continue;
             const location = readString(arena, key, sub, "InstallLocation") orelse "";
             const dir = if (location.len > 0) location else iconDir(readString(arena, key, sub, "DisplayIcon")) orelse "";
             if (best == null or catalog.compareVersions(version, best.?.version) == .gt) {
@@ -266,7 +277,7 @@ pub fn deviceName(arena: std.mem.Allocator, io: Io) []const u8 {
 pub fn install(gpa: std.mem.Allocator, io: Io, s: platform.Spec, t: platform.Target) !void {
     return switch (s.package) {
         .zip => installZip(gpa, io, t.package, t.dest_dir),
-        else => installMsi(gpa, t.package, s.per_user),
+        else => installMsi(gpa, t.package, s.per_user, t.expected_version),
     };
 }
 
@@ -371,8 +382,9 @@ fn verifyBuild(arena: std.mem.Allocator, io: Io, folder: []const u8) !void {
 }
 
 /// `msiexec /i … /qn /norestart` 를 띄우고 끝날 때까지 기다린다. 컴퓨터 전체 설치면 관리자 승인으로.
-fn installMsi(gpa: std.mem.Allocator, msi: []const u8, per_user: bool) !void {
+fn installMsi(gpa: std.mem.Allocator, msi: []const u8, per_user: bool, expected_version: ?[]const u8) !void {
     if (std.mem.indexOfScalar(u8, msi, '"') != null) return error.InvalidPath;
+    if (expected_version) |want| try checkMsiVersion(gpa, msi, want);
     const params = try std.fmt.allocPrint(gpa, "/i \"{s}\" /qn /norestart", .{msi});
     defer gpa.free(params);
     const params16 = try std.unicode.utf8ToUtf16LeAllocZ(gpa, params);
@@ -397,4 +409,27 @@ fn installMsi(gpa: std.mem.Allocator, msi: []const u8, per_user: bool) !void {
         1618 => return error.InstallerBusy,
         else => return error.CommandFailed,
     }
+}
+
+fn checkMsiVersion(gpa: std.mem.Allocator, msi: []const u8, want: []const u8) !void {
+    const path = try std.unicode.utf8ToUtf16LeAllocZ(gpa, msi);
+    defer gpa.free(path);
+    var database: u32 = undefined;
+    if (MsiOpenDatabaseW(path, null, &database) != 0) return error.PackageVersionMismatch;
+    defer _ = MsiCloseHandle(database);
+    const query = std.unicode.utf8ToUtf16LeStringLiteral("SELECT `Value` FROM `Property` WHERE `Property` = 'ProductVersion'");
+    var view: u32 = undefined;
+    if (MsiDatabaseOpenViewW(database, query, &view) != 0) return error.PackageVersionMismatch;
+    defer _ = MsiCloseHandle(view);
+    var record: u32 = undefined;
+    if (MsiViewExecute(view, 0) != 0 or MsiViewFetch(view, &record) != 0) return error.PackageVersionMismatch;
+    defer _ = MsiCloseHandle(record);
+    var buf: [64]u16 = undefined;
+    var len: u32 = buf.len;
+    if (MsiRecordGetStringW(record, 1, &buf, &len) != 0) return error.PackageVersionMismatch;
+    var utf8: [64]u8 = undefined;
+    const n = std.unicode.utf16LeToUtf8(&utf8, buf[0..len]) catch return error.PackageVersionMismatch;
+    // MSI ProductVersion은 사전 릴리스나 빌드 접미사를 표현하지 못한다.
+    const end = std.mem.indexOfAny(u8, want, "-+") orelse want.len;
+    if (!std.mem.eql(u8, utf8[0..n], want[0..end])) return error.PackageVersionMismatch;
 }

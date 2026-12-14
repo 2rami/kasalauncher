@@ -24,6 +24,7 @@ pub const Spec = struct {
     cli_dir: ?[]const u8 = null,
     folders: []const []const u8 = &.{},
     bundle_id: ?[]const u8 = null,
+    manifest: bool = false,
 };
 
 pub fn spec(app: catalog.App) ?Spec {
@@ -37,6 +38,7 @@ pub fn spec(app: catalog.App) ?Spec {
             .cli = m.cli,
             .cli_dir = m.cli_dir,
             .bundle_id = m.bundle_id,
+            .manifest = app.manifest,
         } else null,
         .windows => if (app.windows) |w| .{
             .asset = w.asset,
@@ -46,6 +48,7 @@ pub fn spec(app: catalog.App) ?Spec {
             .per_user = w.per_user,
             .cli = w.cli,
             .folders = w.folders,
+            .manifest = app.manifest,
         } else null,
         else => null,
     };
@@ -102,7 +105,16 @@ pub const Target = struct {
     dest_dir: []const u8,
     work_dir: []const u8,
     home: []const u8,
+    expected_version: ?[]const u8 = null,
 };
+
+pub fn osVersion(arena: std.mem.Allocator, io: Io) ![]const u8 {
+    return switch (builtin.os.tag) {
+        .macos => impl.osVersion(arena, io),
+        .windows => impl.osVersion(arena),
+        else => error.UnsupportedPlatform,
+    };
+}
 
 pub fn install(gpa: std.mem.Allocator, io: Io, s: Spec, t: Target) !void {
     return impl.install(gpa, io, s, t);

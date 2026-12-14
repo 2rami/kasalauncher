@@ -9,6 +9,11 @@ struct AppItem: Decodable, Identifiable, Equatable {
     enum Phase: String, Decodable {
         case idle, queued, waiting_quit, downloading, verifying, installing
     }
+    enum Channel: String, Decodable, CaseIterable {
+        case stable, preview
+
+        var title: String { T(self == .stable ? "channel_stable" : "channel_preview") }
+    }
 
     let id: String
     let name: String
@@ -17,6 +22,7 @@ struct AppItem: Decodable, Identifiable, Equatable {
     let latest: String?
     let status: Status
     let phase: Phase
+    let channel: Channel?
     let progress: Double?
     let size: UInt64
     let path: String?
@@ -133,6 +139,13 @@ final class Launcher {
     func install(_ item: AppItem) {
         guard let engine else { return }
         _ = kl_install(engine, item.id)
+        schedule(fast: true)
+    }
+
+    func setChannel(_ channel: AppItem.Channel, for item: AppItem) {
+        guard let engine else { return }
+        _ = kl_set_channel(engine, item.id, channel.rawValue)
+        poll()
         schedule(fast: true)
     }
 

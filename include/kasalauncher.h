@@ -12,6 +12,7 @@ kl_engine *kl_create(const char *options_json);
 void kl_destroy(kl_engine *engine);
 void kl_refresh(kl_engine *engine);
 int kl_install(kl_engine *engine, const char *app_id);
+int kl_set_channel(kl_engine *engine, const char *app_id, const char *channel);
 int kl_install_all(kl_engine *engine);
 /* provider: "google" or "github". Opens the system browser. */
 int kl_login(kl_engine *engine, const char *provider);

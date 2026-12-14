@@ -95,10 +95,10 @@ fn parseReleases(arena: std.mem.Allocator, json: []const u8) ![]Release {
     return std.json.parseFromSliceLeaky([]Release, arena, json, .{ .ignore_unknown_fields = true });
 }
 
-/// 목록은 새것부터 온다. 초안은 건너뛰고, 앱이 미리보기를 받지 않으면 사전 릴리스도 건너뛴다.
-pub fn pickLatest(releases: []const Release, app: catalog.App, asset_pattern: []const u8) ?Latest {
+/// 목록은 새것부터 온다. 두 채널은 GitHub의 prerelease 플래그로 구분한다.
+pub fn pickLatest(releases: []const Release, app: catalog.App, asset_pattern: []const u8, selected: catalog.ReleaseChannel) ?Latest {
     for (releases) |rel| {
-        if (rel.draft or (rel.prerelease and !app.prerelease)) continue;
+        if (rel.draft or rel.prerelease != (selected == .preview)) continue;
         if (!std.mem.startsWith(u8, rel.tag_name, app.tag_prefix)) continue;
         for (rel.assets) |asset| {
             if (!catalog.globMatch(asset_pattern, asset.name)) continue;
@@ -117,7 +117,7 @@ pub fn digestBytes(digest: ?[]const u8) ?[32]u8 {
     return out;
 }
 
-test "미리보기를 받는 앱은 사전 릴리스까지, 아니면 정식만" {
+test "선택한 채널에 해당하는 GitHub 릴리스만 읽는다" {
     const assets = [_]Asset{
         .{ .name = "kasaterm-v0.2.286-windows-x86_64.msi", .size = 1, .browser_download_url = "u" },
         .{ .name = "kasaterm-v0.2.286.dmg", .size = 2, .browser_download_url = "u2" },
@@ -126,12 +126,12 @@ test "미리보기를 받는 앱은 사전 릴리스까지, 아니면 정식만"
         .{ .tag_name = "v0.2.286", .prerelease = true, .assets = @constCast(&assets) },
         .{ .tag_name = "v0.2.1", .assets = @constCast(&assets) },
     };
-    var app: catalog.App = .{ .id = "kasaterm", .name = "k", .repo = "2rami/kasaterm", .prerelease = true };
-    const got = pickLatest(&releases, app, "kasaterm-v*.dmg").?;
+    const app: catalog.App = .{ .id = "kasaterm", .name = "k", .repo = "2rami/kasaterm" };
+    const got = pickLatest(&releases, app, "kasaterm-v*.dmg", .preview).?;
     try std.testing.expectEqualStrings("0.2.286", got.version);
     try std.testing.expectEqual(@as(u64, 2), got.asset.size);
-    app.prerelease = false;
-    try std.testing.expectEqualStrings("0.2.1", pickLatest(&releases, app, "kasaterm-v*.dmg").?.version);
+    try std.testing.expectEqualStrings("0.2.1", pickLatest(&releases, app, "kasaterm-v*.dmg", .stable).?.version);
+    try std.testing.expect(pickLatest(releases[1..], app, "kasaterm-v*.dmg", .preview) == null);
 }
 
 test "해시 모양" {

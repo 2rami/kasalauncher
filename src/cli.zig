@@ -1,6 +1,6 @@
 //! `kasalauncher-cli` — 화면 없이 엔진과 내 기기 묶음을 그대로 돌린다.
 //!
-//!   status | install <id> | install-all
+//!   status | install <id> | install-all | channel <id> [stable|preview]
 //!   login google|github     시스템 브라우저로 로그인하고 끝날 때까지 기다린다
 //!   login-password <계정>   비밀번호는 표준 입력 첫 줄(시험 관문·비밀번호 계정)
 //!   logout
@@ -15,6 +15,8 @@ const engine = @import("engine.zig");
 const fleet = @import("fleet.zig");
 const platform = @import("platform.zig");
 const brand = @import("brand.zig");
+const catalog = @import("catalog.zig");
+const builtin = @import("builtin");
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
@@ -25,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
     const env = init.environ_map;
 
     const home = env.get("HOME") orelse env.get("USERPROFILE") orelse return error.NoHome;
-    const local = env.get("LOCALAPPDATA");
+    const local: ?[]const u8 = if (builtin.os.tag == .windows) env.get("LOCALAPPDATA") orelse home else null;
     const cache = env.get("KASALAUNCHER_CACHE_DIR") orelse if (local) |l|
         try std.fmt.allocPrint(arena, "{s}\\KasaLauncher", .{l})
     else
@@ -37,20 +39,32 @@ pub fn main(init: std.process.Init) !void {
     const e = try engine.Engine.create(gpa, io, .{
         .apps_dir = env.get("KASALAUNCHER_APPS_DIR"),
         .cache_dir = cache,
+        .config_dir = config,
         .home = home,
         .lang = brand.detect(env.get("KASALAUNCHER_LANG") orelse env.get("LANG")),
     });
     defer e.destroy();
+    var buf: [4096]u8 = undefined;
+    var out = Io.File.stdout().writer(io, &buf);
+    const w = &out.interface;
+    if (std.mem.eql(u8, cmd, "channel")) {
+        if (args.len < 3) return error.MissingAppId;
+        if (args.len > 4) return error.InvalidArguments;
+        const chosen = if (args.len == 4)
+            std.meta.stringToEnum(catalog.ReleaseChannel, args[3]) orelse return error.InvalidChannel
+        else
+            null;
+        if (chosen) |selected| try e.setChannel(args[2], selected);
+        const selected = try e.getChannel(args[2]);
+        try w.print("{s}\n", .{@tagName(selected)});
+        return w.flush();
+    }
     const f = try fleet.Fleet.create(gpa, io, e, .{
         .gateway = env.get("KASALAUNCHER_GATEWAY") orelse fleet.default_gateway,
         .config_dir = config,
         .device_name = env.get("KASALAUNCHER_DEVICE_NAME") orelse platform.deviceName(arena, io),
     });
     defer f.destroy();
-
-    var buf: [4096]u8 = undefined;
-    var out = Io.File.stdout().writer(io, &buf);
-    const w = &out.interface;
 
     if (std.mem.eql(u8, cmd, "login")) {
         const provider = std.meta.stringToEnum(fleet.Provider, if (args.len > 2) args[2] else "") orelse return error.UnknownProvider;

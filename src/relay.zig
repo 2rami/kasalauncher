@@ -17,6 +17,8 @@ pub const Request = struct {
     json: ?[]const u8 = null,
     /// 이 안에 답이 없으면 `error.Timeout`.
     within_ms: i64 = 15_000,
+    max_body: ?usize = null,
+    redirects: ?std.http.Client.Request.RedirectBehavior = null,
 };
 
 pub fn call(arena: std.mem.Allocator, client: *std.http.Client, r: Request) !Reply {
@@ -52,6 +54,7 @@ fn send(arena: std.mem.Allocator, client: *std.http.Client, r: Request) anyerror
         n = 1;
     }
     var out: Io.Writer.Allocating = .init(arena);
+    var capped: Io.Writer = if (r.max_body) |max| .fixed(try arena.alloc(u8, max)) else undefined;
     const res = try client.fetch(.{
         .location = .{ .url = r.url },
         .method = r.method,
@@ -64,7 +67,8 @@ fn send(arena: std.mem.Allocator, client: *std.http.Client, r: Request) anyerror
             .content_type = if (r.json != null) .{ .override = "application/json" } else .default,
         },
         .extra_headers = headers[0..n],
-        .response_writer = &out.writer,
+        .response_writer = if (r.max_body != null) &capped else &out.writer,
+        .redirect_behavior = r.redirects,
     });
-    return .{ .status = res.status, .body = out.written() };
+    return .{ .status = res.status, .body = if (r.max_body != null) capped.buffered() else out.written() };
 }

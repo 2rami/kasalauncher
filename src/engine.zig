@@ -8,6 +8,8 @@ const download = @import("download.zig");
 const platform = @import("platform.zig");
 const fleet = @import("fleet.zig");
 const channel = @import("channel.zig");
+const channels = @import("channels.zig");
+const manifest = @import("manifest.zig");
 const brand = @import("brand.zig");
 const builtin = @import("builtin");
 
@@ -32,6 +34,8 @@ pub fn Text(comptime n: usize) type {
 }
 
 const AppState = struct {
+    selection: ?catalog.ReleaseChannel = null,
+    generation: u64 = 0,
     installed: Text(40) = .{},
     installed_dir: Text(1024) = .{},
     latest: Text(40) = .{},
@@ -43,12 +47,27 @@ const AppState = struct {
     phase: Phase = .idle,
     message: Text(240) = .{},
     progress: download.Progress = .{},
+
+    fn selected(st: *const AppState) catalog.ReleaseChannel {
+        return st.selection orelse .stable;
+    }
+
+    fn clearAsset(st: *AppState) void {
+        st.latest.set("");
+        st.asset_name.set("");
+        st.asset_url.set("");
+        st.digest = null;
+        st.size = 0;
+    }
 };
+
+const Ticket = struct { i: usize, generation: u64 };
 
 pub const Options = struct {
     /// 있으면 그 폴더만 보고 그 폴더에 설치한다(시험용 격리). 없으면 `~/Applications`·`/Applications`.
     apps_dir: ?[]const u8 = null,
     cache_dir: []const u8,
+    config_dir: []const u8,
     home: []const u8,
     catalog_json: []const u8 = catalog.default_json,
     lang: brand.Lang = .ko,
@@ -70,15 +89,17 @@ pub const Engine = struct {
     dirs: []const []const u8,
     default_dest: []const u8,
     cache_dir: []const u8,
+    config_dir: []const u8,
     home: []const u8,
 
     mutex: Io.Mutex = .init,
     checking: bool = false,
     checked_at_ms: i64 = 0,
     last_error: Text(240) = .{},
-    queue: [32]usize = undefined,
+    queue: [32]Ticket = undefined,
     queue_len: usize = 0,
     refresh_wanted: bool = true,
+    channels_ok: bool = true,
     stop: std.atomic.Value(bool) = .init(false),
     worker: ?Io.Future(void) = null,
     /// 받기·설치 중인 앱들. 받기는 앱마다 따로 돌고(한 앱이 수백 MB 라 차례로 받으면 「모두 업데이트」가 앱 수만큼 길었다),
@@ -105,6 +126,7 @@ pub const Engine = struct {
             .dirs = &.{},
             .default_dest = "",
             .cache_dir = "",
+            .config_dir = "",
             .home = "",
         };
         errdefer e.arena.deinit();
@@ -114,6 +136,7 @@ pub const Engine = struct {
         e.apps = try a.alloc(AppState, e.cat.apps.len);
         for (e.apps) |*s| s.* = .{};
         e.cache_dir = try a.dupe(u8, options.cache_dir);
+        e.config_dir = try a.dupe(u8, options.config_dir);
         if (options.self_bundle) |b| e.self_bundle = try a.dupe(u8, b);
         e.home = try a.dupe(u8, options.home);
         if (options.apps_dir) |d| {
@@ -128,6 +151,7 @@ pub const Engine = struct {
             e.dirs = try a.dupe([]const u8, &.{ user_apps, "/Applications" });
             e.default_dest = user_apps;
         }
+        e.syncChannelsLocked();
         return e;
     }
 
@@ -153,6 +177,7 @@ pub const Engine = struct {
     pub fn requestInstall(e: *Engine, id: []const u8) !void {
         e.mutex.lockUncancelable(e.io);
         defer e.mutex.unlock(e.io);
+        e.syncChannelsLocked();
         const i = e.indexOf(id) orelse return error.UnknownApp;
         try e.enqueueLocked(i);
     }
@@ -160,6 +185,7 @@ pub const Engine = struct {
     pub fn requestInstallAll(e: *Engine) usize {
         e.mutex.lockUncancelable(e.io);
         defer e.mutex.unlock(e.io);
+        e.syncChannelsLocked();
         var n: usize = 0;
         for (e.apps, 0..) |s, i| {
             if (s.status != .update_available) continue;
@@ -178,7 +204,7 @@ pub const Engine = struct {
         }
         if (s.asset_url.len == 0 or s.digest == null) return error.NothingToInstall;
         if (e.queue_len == e.queue.len) return error.QueueFull;
-        e.queue[e.queue_len] = i;
+        e.queue[e.queue_len] = .{ .i = i, .generation = s.generation };
         e.queue_len += 1;
         s.phase = .queued;
         s.message.set("");
@@ -189,23 +215,113 @@ pub const Engine = struct {
         return null;
     }
 
+    pub fn setChannel(e: *Engine, id: []const u8, selected: catalog.ReleaseChannel) !void {
+        const i = e.indexOf(id) orelse return error.UnknownApp;
+        const app = e.cat.apps[i];
+        if (!app.selectableChannel() or !availableOnPlatform(app)) return error.UnsupportedChannel;
+        const lock = channels.acquire(e.io, e.config_dir, app.id) catch |err| {
+            e.noteChannelError(i, err);
+            return err;
+        };
+        defer lock.close(e.io);
+        const writer_lock = channels.acquire(e.io, e.config_dir, null) catch |err| {
+            e.noteChannelError(i, err);
+            return err;
+        };
+        defer writer_lock.close(e.io);
+        e.mutex.lockUncancelable(e.io);
+        defer e.mutex.unlock(e.io);
+        e.saveChannelLocked(app.id, selected) catch |err| {
+            e.apps[i].message.set(e.look.t("err_channel_settings"));
+            return err;
+        };
+    }
+
+    pub fn getChannel(e: *Engine, id: []const u8) !catalog.ReleaseChannel {
+        const i = e.indexOf(id) orelse return error.UnknownApp;
+        const app = e.cat.apps[i];
+        if (!app.selectableChannel() or !availableOnPlatform(app)) return error.UnsupportedChannel;
+        e.mutex.lockUncancelable(e.io);
+        defer e.mutex.unlock(e.io);
+        e.syncChannelsLocked();
+        if (!e.channels_ok) return error.ChannelSettings;
+        return e.apps[i].selected();
+    }
+
+    fn noteChannelError(e: *Engine, i: usize, err: anyerror) void {
+        e.mutex.lockUncancelable(e.io);
+        defer e.mutex.unlock(e.io);
+        e.apps[i].message.set(e.look.t(if (err == error.WouldBlock) "err_channel_installing" else "err_channel_settings"));
+    }
+
+    fn saveChannelLocked(e: *Engine, id: []const u8, selected: catalog.ReleaseChannel) !void {
+        var arena: std.heap.ArenaAllocator = .init(e.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var choices = try channels.read(a, e.io, e.config_dir);
+        if (choices.map.get(id) != selected) {
+            try choices.map.put(a, id, selected);
+            try channels.write(a, e.io, e.config_dir, choices);
+        }
+        e.applyChannelsLocked(choices, true);
+    }
+
+    fn syncChannelsLocked(e: *Engine) void {
+        var arena: std.heap.ArenaAllocator = .init(e.gpa);
+        defer arena.deinit();
+        const choices = channels.read(arena.allocator(), e.io, e.config_dir) catch {
+            e.applyChannelsLocked(.{}, false);
+            return;
+        };
+        e.applyChannelsLocked(choices, true);
+    }
+
+    fn applyChannelsLocked(e: *Engine, choices: std.json.ArrayHashMap(catalog.ReleaseChannel), readable: bool) void {
+        const validity_changed = e.channels_ok != readable;
+        e.channels_ok = readable;
+        for (e.cat.apps, e.apps, 0..) |app, *st, i| {
+            if (!app.selectableChannel() or !availableOnPlatform(app)) continue;
+            const selection = if (readable) choices.map.get(app.id) else st.selection;
+            if (!validity_changed and selection == st.selection) continue;
+            st.selection = selection;
+            st.generation += 1;
+            st.clearAsset();
+            st.status = if (readable) .checking else .unknown;
+            st.message.set(if (readable) "" else e.look.t("err_channel_settings"));
+            if (st.phase == .queued or st.phase == .waiting_quit) st.phase = .idle;
+            var n: usize = 0;
+            for (e.queue[0..e.queue_len]) |ticket| {
+                if (ticket.i == i) continue;
+                e.queue[n] = ticket;
+                n += 1;
+            }
+            e.queue_len = n;
+            e.refresh_wanted = true;
+        }
+    }
+
+    fn availableOnPlatform(app: catalog.App) bool {
+        return platform.spec(app) != null and (!app.manifest or manifest.platform_key != null);
+    }
+
     fn run(e: *Engine) void {
         while (!e.stop.load(.acquire)) {
             e.mutex.lockUncancelable(e.io);
+            e.syncChannelsLocked();
             const want_refresh = e.refresh_wanted;
             e.refresh_wanted = false;
-            const next: ?usize = if (e.queue_len > 0 and e.running < max_parallel) blk: {
-                const i = e.queue[0];
-                std.mem.copyForwards(usize, e.queue[0 .. e.queue_len - 1], e.queue[1..e.queue_len]);
+            const next: ?Ticket = if (e.queue_len > 0 and e.running < max_parallel) blk: {
+                const ticket = e.queue[0];
+                std.mem.copyForwards(Ticket, e.queue[0 .. e.queue_len - 1], e.queue[1..e.queue_len]);
                 e.queue_len -= 1;
                 e.running += 1;
-                break :blk i;
+                break :blk ticket;
             } else null;
             e.mutex.unlock(e.io);
 
             if (want_refresh) e.refresh();
             // 스레드를 못 얻으면 이 일꾼이 직접 한다 — 예전처럼 차례로.
-            if (next) |i| e.jobs.concurrent(e.io, installTask, .{ e, i }) catch installTask(e, i);
+            if (next) |ticket| e.jobs.concurrent(e.io, installTask, .{ e, ticket }) catch installTask(e, ticket);
             e.retryWaiting();
             // 다 끝난 묶음의 자원을 걷는다. 새 일은 이 일꾼만 띄우니 0 을 본 뒤 끼어들 일이 없다.
             e.mutex.lockUncancelable(e.io);
@@ -219,6 +335,7 @@ pub const Engine = struct {
     /// 다 확인한 뒤에야 한 번에 바꾸지 않고 앱마다 바로 적는다 — 화면이 하나씩 채워진다.
     pub fn refresh(e: *Engine) void {
         e.mutex.lockUncancelable(e.io);
+        e.syncChannelsLocked();
         e.checking = true;
         e.last_error.set("");
         e.mutex.unlock(e.io);
@@ -230,18 +347,30 @@ pub const Engine = struct {
             defer arena_state.deinit();
             const arena = arena_state.allocator();
 
-            const s = if (app.launcher) e.selfSpec(app) else platform.spec(app);
+            const s = if (app.launcher) e.selfSpec(app) else if (availableOnPlatform(app)) platform.spec(app) else null;
             const installed = if (s) |sp| platform.findInstalled(arena, e.io, if (app.launcher) &.{std.fs.path.dirname(e.self_bundle) orelse ""} else e.dirs, sp) else null;
+            e.mutex.lockUncancelable(e.io);
+            const selected = e.apps[i].selected();
+            const generation = e.apps[i].generation;
+            const bad_settings = app.selectableChannel() and !e.channels_ok;
+            e.mutex.unlock(e.io);
             var latest: ?github.Latest = null;
             var failure: ?anyerror = null;
             if (s) |sp| if (!app.local) {
-                if (app.channel) |base| {
+                if (bad_settings) {
+                    failure = error.ChannelSettings;
+                } else if (app.manifest) {
+                    latest = if (loadManifest(arena, &client, app, selected)) |verified| verified.latest else |err| blk: {
+                        failure = err;
+                        break :blk null;
+                    };
+                } else if (app.channel) |base| {
                     latest = channel.fetchLatest(arena, &client, base, sp.asset) catch |err| blk: {
                         failure = err;
                         break :blk null;
                     };
                 } else if (github.fetchReleases(arena, &client, app.repo, e.cache_dir)) |got| {
-                    latest = github.pickLatest(got.releases, app, sp.asset);
+                    latest = github.pickLatest(got.releases, app, sp.asset, selected);
                     if (got.stale) failure = error.RateLimited;
                 } else |err| failure = err;
             };
@@ -249,7 +378,7 @@ pub const Engine = struct {
             e.mutex.lockUncancelable(e.io);
             defer e.mutex.unlock(e.io);
             const st = &e.apps[i];
-            if (st.phase != .idle) continue;
+            if (st.generation != generation or st.phase != .idle) continue;
             st.installed.set(if (installed) |x| x.version else "");
             st.installed_dir.set(if (installed) |x| x.dir else "");
             if (latest) |l| {
@@ -258,28 +387,40 @@ pub const Engine = struct {
                 st.asset_url.set(l.asset.browser_download_url);
                 st.digest = github.digestBytes(l.asset.digest);
                 st.size = l.asset.size;
-            } else if (failure == null) {
-                st.latest.set("");
-                st.asset_url.set("");
-                st.digest = null;
+            } else if (failure == null or app.manifest or bad_settings) {
+                st.clearAsset();
             }
+            const not_published = if (failure) |err| err == error.NotPublished else false;
             st.status = if (s == null)
                 .unsupported
             else if (app.local)
                 (if (installed == null) .not_installed else .local)
+            else if (not_published and app.manifest)
+                .unreleased
             else if (failure != null and st.latest.len == 0)
                 .unknown
             else if (st.latest.len == 0)
                 .unreleased
             else if (installed == null)
                 .not_installed
-            else if (catalog.compareVersions(st.installed.get(), st.latest.get()) == .lt)
+            else if (app.manifest and !manifest.validVersion(installed.?.version))
+                .unknown
+            else if (isNewer(installed.?.version, st.latest.get()))
                 .update_available
             else
                 .up_to_date;
             st.message.set("");
             // 창구 앱의 실패는 그 줄에만 — GitHub 한도 같은 판 전체 알림과 섞지 않는다. 런처 자신은 줄이 안 보이니 남기지 않는다.
-            if (failure) |err| if (app.launcher) {} else if (app.channel != null) st.message.set(e.look.t(errKey(err))) else e.last_error.set(e.look.t(errKey(err)));
+            if (failure) |err| {
+                if (app.manifest or app.channel != null or err == error.ChannelSettings) {
+                    st.message.set(e.look.t(if (err == error.NotPublished and selected == .preview) "no_preview" else errKey(err)));
+                } else if (!app.launcher) e.last_error.set(e.look.t(errKey(err)));
+            } else if (st.status == .unreleased and selected == .preview) {
+                st.message.set(e.look.t(if (app.manifest) "no_preview" else "no_github_preview"));
+            } else if (st.status == .unknown and app.manifest) {
+                st.clearAsset();
+                st.message.set(e.look.t("err_installed_version"));
+            }
             if (app.launcher and st.status == .update_available) e.enqueueLocked(i) catch {};
         }
 
@@ -296,114 +437,179 @@ pub const Engine = struct {
         return sp;
     }
 
-    fn installTask(e: *Engine, i: usize) void {
-        defer {
-            e.mutex.lockUncancelable(e.io);
-            e.running -= 1;
-            e.mutex.unlock(e.io);
+    fn installTask(e: *Engine, ticket: Ticket) void {
+        const result = e.installOne(ticket) catch |err| InstallResult{ .failed = err };
+        e.mutex.lockUncancelable(e.io);
+        defer e.mutex.unlock(e.io);
+        e.running -= 1;
+        const st = &e.apps[ticket.i];
+        if (st.generation != ticket.generation) {
+            if (st.phase == .downloading or st.phase == .verifying or st.phase == .installing) {
+                st.phase = .idle;
+                e.refresh_wanted = true;
+            }
+            return;
         }
-        e.installOne(i);
+        switch (result) {
+            .waiting => {
+                st.phase = .waiting_quit;
+                st.message.set(e.look.t("quit_to_swap"));
+            },
+            .delegated => {
+                st.phase = .idle;
+                st.message.set(e.look.t("self_update_note"));
+            },
+            .finished => {
+                st.phase = .idle;
+                st.clearAsset();
+                st.status = .checking;
+                st.message.set("");
+                e.refresh_wanted = true;
+            },
+            .failed => |err| {
+                st.phase = .idle;
+                st.status = .failed;
+                st.message.set(e.look.t(errKey(err)));
+                if (err == error.UpdateChanged or err == error.NotNewer or err == error.SelectionChanged) {
+                    st.clearAsset();
+                    e.refresh_wanted = true;
+                }
+            },
+            .manifest_failed => |err| {
+                st.phase = .idle;
+                st.clearAsset();
+                st.status = if (err == error.NotPublished) .unreleased else .unknown;
+                st.message.set(e.look.t(if (err == error.NotPublished and st.selected() == .preview) "no_preview" else errKey(err)));
+            },
+        }
     }
 
-    fn installOne(e: *Engine, i: usize) void {
+    const InstallResult = union(enum) { waiting, delegated, finished, failed: anyerror, manifest_failed: anyerror };
+
+    fn installOne(e: *Engine, ticket: Ticket) !InstallResult {
         var arena_state: std.heap.ArenaAllocator = .init(e.gpa);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
-        const app = e.cat.apps[i];
-        const sp = (if (app.launcher) e.selfSpec(app) else platform.spec(app)) orelse return e.finish(i, error.UnsupportedPlatform);
+        const app = e.cat.apps[ticket.i];
+        const sp = (if (app.launcher) e.selfSpec(app) else platform.spec(app)) orelse return error.UnsupportedPlatform;
+        const st = &e.apps[ticket.i];
 
-        e.mutex.lockUncancelable(e.io);
-        const st = &e.apps[i];
-        const url = arena.dupe(u8, st.asset_url.get()) catch return e.finishLocked(i, error.OutOfMemory);
-        const asset_name = arena.dupe(u8, st.asset_name.get()) catch return e.finishLocked(i, error.OutOfMemory);
-        const installed_dir = arena.dupe(u8, st.installed_dir.get()) catch return e.finishLocked(i, error.OutOfMemory);
-        const digest = st.digest orelse return e.finishLocked(i, error.MissingChecksum);
-        st.phase = .downloading;
-        e.mutex.unlock(e.io);
-        const dest_dir = if (installed_dir.len > 0) installed_dir else platform.freshDest(arena, e.dirs, sp, e.default_dest) catch |err| return e.finish(i, err);
-
-        // 스스로 업데이트하는 앱이 돌고 있으면 바꿔 끼우지 않고 깨우기만 한다 — 앱의 바꿔 끼우기 도우미와 둘이 같은 폴더를 다투지 않게.
-        // 스스로 못 하는 옛 판이면 거절하니, 그때는 받아 두고 꺼지기를 기다린다.
-        if (!app.launcher and app.channel != null and installed_dir.len > 0 and platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
-            if (platform.askSelfUpdate(e.gpa, e.io, e.home, dest_dir, sp)) |_| return e.note(i, e.look.t("self_update_note")) else |_| {}
-        }
-
-        // 그 OS 의 구분자로 잇는다 — Windows 에서 `…\KasaLauncher/downloads/x.msi` 처럼 섞이면 msiexec 가 꾸러미를 못 연다.
-        const work_dir = std.fs.path.join(arena, &.{ e.cache_dir, "work", app.id }) catch return e.finish(i, error.OutOfMemory);
-        const downloads = std.fs.path.join(arena, &.{ e.cache_dir, "downloads" }) catch return e.finish(i, error.OutOfMemory);
-        Io.Dir.cwd().createDirPath(e.io, downloads) catch |err| return e.finish(i, err);
-        const package = std.fs.path.join(arena, &.{ downloads, asset_name }) catch return e.finish(i, error.OutOfMemory);
-        download.fetchVerified(e.gpa, e.io, url, package, digest, &st.progress) catch |err| return e.finish(i, err);
-
-        // 런처는 늘 돌고 있다 — 꺼지기를 기다리지 않고 바꿔 넣은 뒤 새 판으로 다시 뜬다(바꿔 넣는 동안 이 프로세스는 옛 파일로 산다).
-        if (!app.launcher and platform.isRunning(e.gpa, e.io, dest_dir, sp)) {
+        const candidate = blk: {
             e.mutex.lockUncancelable(e.io);
             defer e.mutex.unlock(e.io);
-            st.phase = .waiting_quit;
-            st.message.set(e.look.t("quit_to_swap"));
-            return;
+            e.syncChannelsLocked();
+            if (st.generation != ticket.generation) return error.SelectionChanged;
+            const digest = st.digest orelse return error.MissingChecksum;
+            st.progress.done.store(0, .monotonic);
+            st.progress.total.store(0, .monotonic);
+            const snapshot = .{
+                .version = try arena.dupe(u8, st.latest.get()),
+                .url = try arena.dupe(u8, st.asset_url.get()),
+                .file = try arena.dupe(u8, st.asset_name.get()),
+                .installed_dir = try arena.dupe(u8, st.installed_dir.get()),
+                .size = st.size,
+                .selected = st.selected(),
+                .digest = digest,
+            };
+            st.phase = if (app.manifest) .verifying else .downloading;
+            break :blk snapshot;
+        };
+
+        // 설치를 요청한 시점에도 서명 피드가 응답해야 한다. 대기하던 설치를 다시 시작할 때도 같다.
+        const checked = if (app.manifest) blk: {
+            var client: std.http.Client = .{ .allocator = e.gpa, .io = e.io };
+            defer client.deinit();
+            const fresh = loadManifest(arena, &client, app, candidate.selected) catch |err| return .{ .manifest_failed = err };
+            const asset = fresh.latest.asset;
+            const digest = github.digestBytes(asset.digest) orelse return error.MissingChecksum;
+            if (!std.mem.eql(u8, fresh.latest.version, candidate.version) or !std.mem.eql(u8, asset.name, candidate.file) or
+                !std.mem.eql(u8, &digest, &candidate.digest) or asset.size != candidate.size) return error.UpdateChanged;
+            e.mutex.lockUncancelable(e.io);
+            defer e.mutex.unlock(e.io);
+            e.syncChannelsLocked();
+            if (st.generation != ticket.generation) return error.SelectionChanged;
+            st.phase = .downloading;
+            break :blk fresh;
+        } else null;
+
+        if (app.channel != null and candidate.installed_dir.len > 0 and platform.isRunning(e.gpa, e.io, candidate.installed_dir, sp)) {
+            if (platform.askSelfUpdate(e.gpa, e.io, e.home, candidate.installed_dir, sp)) |_| return .delegated else |_| {}
         }
+
+        // 같은 파일 이름으로 새 판을 게시하거나 두 런처가 동시에 받아도 검증한 바이트를 설치한다.
+        const work_dir = try std.fs.path.join(arena, &.{ e.cache_dir, "work", app.id });
+        const digest_dir = std.fmt.bytesToHex(candidate.digest, .lower);
+        const downloads = try std.fs.path.join(arena, &.{ e.cache_dir, "downloads", app.id, &digest_dir });
+        try Io.Dir.cwd().createDirPath(e.io, downloads);
+        const package = try std.fs.path.join(arena, &.{ downloads, candidate.file });
+        try download.fetchVerified(e.gpa, e.io, if (checked) |m| m.latest.asset.browser_download_url else candidate.url, package, .{
+            .digest = candidate.digest,
+            .size = if (app.manifest) candidate.size else null,
+            .signature = if (checked) |m| try m.assetVerifier(app.id) else null,
+        }, &st.progress);
+
         e.swap.lockUncancelable(e.io);
         defer e.swap.unlock(e.io);
-        e.setPhase(i, .installing);
-        platform.install(e.gpa, e.io, sp, .{ .package = package, .dest_dir = dest_dir, .work_dir = work_dir, .home = e.home }) catch |err| return e.finish(i, err);
+        const lock = if (app.selectableChannel()) channels.acquire(e.io, e.config_dir, app.id) catch |err| switch (err) {
+            error.WouldBlock => return error.ChannelInstalling,
+            else => return error.ChannelSettings,
+        } else null;
+        defer if (lock) |guard| guard.close(e.io);
+        {
+            e.mutex.lockUncancelable(e.io);
+            defer e.mutex.unlock(e.io);
+            e.syncChannelsLocked();
+            if (st.generation != ticket.generation) return error.SelectionChanged;
+        }
+
+        const installed = platform.findInstalled(arena, e.io, if (app.launcher) &.{std.fs.path.dirname(e.self_bundle) orelse ""} else e.dirs, sp);
+        if (installed) |current| {
+            if (app.manifest and !manifest.validVersion(current.version)) return error.InstalledVersionUnknown;
+            if (!isNewer(current.version, candidate.version)) return error.NotNewer;
+        }
+        const dest_dir = if (installed) |current|
+            if (current.dir.len > 0) current.dir else try platform.freshDest(arena, e.dirs, sp, e.default_dest)
+        else
+            try platform.freshDest(arena, e.dirs, sp, e.default_dest);
+        if (!app.launcher and platform.isRunning(e.gpa, e.io, dest_dir, sp)) return .waiting;
+        {
+            e.mutex.lockUncancelable(e.io);
+            defer e.mutex.unlock(e.io);
+            st.phase = .installing;
+        }
+        try platform.install(e.gpa, e.io, sp, .{
+            .package = package,
+            .dest_dir = dest_dir,
+            .work_dir = work_dir,
+            .home = e.home,
+            .expected_version = if (app.manifest) candidate.version else null,
+        });
         if (app.launcher) {
-            const fresh = platform.appPath(arena, dest_dir, sp) catch return e.finish(i, error.OutOfMemory);
+            const fresh = try platform.appPath(arena, dest_dir, sp);
             e.mutex.lockUncancelable(e.io);
             e.restart.set(fresh);
             e.mutex.unlock(e.io);
         }
-        e.finish(i, null);
-        e.requestRefresh();
+        return .finished;
     }
 
-    /// 실행 중이라 미룬 설치는 그 앱이 꺼지면 다시 줄에 선다. 받은 파일은 남아 있어 해시만 다시 본다.
+    /// 받은 파일은 남아 있어 다시 줄에 선 뒤 해시를 다시 본다.
     fn retryWaiting(e: *Engine) void {
         for (e.cat.apps, 0..) |app, i| {
             e.mutex.lockUncancelable(e.io);
             const waiting = e.apps[i].phase == .waiting_quit;
-            var dir_buf: [1024]u8 = undefined;
-            const dir_len = e.apps[i].installed_dir.len;
-            @memcpy(dir_buf[0..dir_len], e.apps[i].installed_dir.get());
+            const generation = e.apps[i].generation;
+            const dir = e.apps[i].installed_dir;
             e.mutex.unlock(e.io);
             if (!waiting) continue;
             const sp = platform.spec(app) orelse continue;
-            if (platform.isRunning(e.gpa, e.io, if (dir_len > 0) dir_buf[0..dir_len] else e.default_dest, sp)) continue;
+            if (platform.isRunning(e.gpa, e.io, if (dir.len > 0) dir.get() else e.default_dest, sp)) continue;
             e.mutex.lockUncancelable(e.io);
             defer e.mutex.unlock(e.io);
-            e.apps[i].phase = .idle;
+            const st = &e.apps[i];
+            if (st.phase != .waiting_quit or st.generation != generation or e.queue_len == e.queue.len) continue;
+            st.phase = .idle;
             e.enqueueLocked(i) catch {};
-        }
-    }
-
-    fn setPhase(e: *Engine, i: usize, phase: Phase) void {
-        e.mutex.lockUncancelable(e.io);
-        defer e.mutex.unlock(e.io);
-        e.apps[i].phase = phase;
-    }
-
-    /// 판은 그대로 두고 한 줄 알림만 남기고 끝낸다.
-    fn note(e: *Engine, i: usize, text: []const u8) void {
-        e.mutex.lockUncancelable(e.io);
-        defer e.mutex.unlock(e.io);
-        e.apps[i].phase = .idle;
-        e.apps[i].message.set(text);
-    }
-
-    fn finish(e: *Engine, i: usize, err: ?anyerror) void {
-        e.mutex.lockUncancelable(e.io);
-        e.finishLocked(i, err);
-    }
-
-    fn finishLocked(e: *Engine, i: usize, err: ?anyerror) void {
-        defer e.mutex.unlock(e.io);
-        const st = &e.apps[i];
-        st.phase = .idle;
-        if (err) |x| {
-            st.status = .failed;
-            st.message.set(e.look.t(errKey(x)));
-        } else {
-            st.message.set("");
         }
     }
 
@@ -417,6 +623,8 @@ pub const Engine = struct {
             installed: ?[]const u8,
             latest: ?[]const u8,
             status: Status,
+            channel: ?catalog.ReleaseChannel,
+            channel_explicit: bool,
             phase: Phase,
             progress: ?f64,
             size: u64,
@@ -449,6 +657,8 @@ pub const Engine = struct {
                 .installed = if (st.installed.len > 0) st.installed.get() else null,
                 .latest = if (st.latest.len > 0) st.latest.get() else null,
                 .status = st.status,
+                .channel = if (app.selectableChannel() and availableOnPlatform(app)) st.selected() else null,
+                .channel_explicit = st.selection != null,
                 .phase = st.phase,
                 .progress = if (st.phase == .downloading and total > 0) @as(f64, @floatFromInt(done)) / @as(f64, @floatFromInt(total)) else null,
                 .size = st.size,
@@ -518,14 +728,32 @@ const FleetView = struct {
     }
 };
 
+fn loadManifest(arena: std.mem.Allocator, client: *std.http.Client, app: catalog.App, selected: catalog.ReleaseChannel) !manifest.Verified {
+    const verified = try manifest.fetchLatest(arena, client, app, selected);
+    const current_os = try platform.osVersion(arena, client.io);
+    if (!manifest.numericVersion(current_os) or catalog.compareVersions(current_os, verified.minimum_os) == .lt) return error.MinimumOs;
+    return verified;
+}
+
+fn isNewer(installed: []const u8, candidate: []const u8) bool {
+    if (std.SemanticVersion.parse(installed)) |current| {
+        if (std.SemanticVersion.parse(candidate)) |next| return next.order(current) == .gt else |_| {}
+    } else |_| {}
+    return catalog.compareVersions(installed, candidate) == .lt;
+}
+
 /// 오류의 글 열쇠(`brand.json` 의 `err_*`). 화면 말은 그 화면이 고른 언어로 찾는다.
 pub fn errKey(err: anyerror) []const u8 {
     return switch (err) {
         error.RateLimited => "err_rate_limited",
         error.RepoNotFound => "err_repo_not_found",
         error.ChecksumMismatch => "err_checksum",
+        error.SizeMismatch => "err_asset_size",
         error.MissingChecksum => "err_missing_checksum",
         error.SignatureInvalid => "err_signature",
+        error.ManifestSignatureInvalid => "err_manifest_signature",
+        error.AssetSignatureInvalid => "err_signature",
+        error.ManifestKeyUnavailable => "err_manifest_key",
         error.WrongSigningTeam => "err_team",
         error.BundleNotInImage => "err_bundle_missing",
         error.UnsupportedPlatform => "err_unsupported",
@@ -534,10 +762,85 @@ pub fn errKey(err: anyerror) []const u8 {
         error.InstallerBusy => "err_busy",
         error.NotPublished => "err_not_published",
         error.BadManifest => "err_bad_manifest",
+        error.MinimumOs => "err_minimum_os",
+        error.InstalledVersionUnknown => "err_installed_version",
+        error.PackageVersionMismatch => "err_package_version",
+        error.ChannelSettings => "err_channel_settings",
+        error.ChannelInstalling => "err_channel_installing",
+        error.UpdateChanged, error.SelectionChanged, error.NotNewer => "err_update_changed",
         error.UnpackFailed => "err_unpack",
         error.BuildRecordMissing, error.WrongPlatform => "err_build_record",
         error.TestBuild => "err_test_build",
         error.NoInstallFolder => "err_no_folder",
         else => "err_network",
     };
+}
+
+test "channel writes are shared, atomic and invalidate queued or waiting installs" {
+    if (manifest.platform_key == null) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [1024]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPath(io, &buf)];
+    const options: Options = .{ .apps_dir = dir, .config_dir = dir, .cache_dir = dir, .home = dir };
+    const e = try Engine.create(gpa, io, options);
+    defer e.destroy();
+    const other = try Engine.create(gpa, io, options);
+    defer other.destroy();
+
+    const i = e.indexOf("kasaterm").?;
+    const st = &e.apps[i];
+    try std.testing.expectEqual(catalog.ReleaseChannel.stable, st.selected());
+    try std.testing.expect(st.selection == null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "channels.json", .{}));
+
+    st.status = .update_available;
+    st.asset_url.set("https://cdn.kasa.page/file");
+    st.digest = @splat(1);
+    try e.requestInstall("kasaterm");
+    const pending = e.queue[0];
+
+    try other.setChannel("kasadesk", .preview);
+    try other.setChannel("kasaterm", .preview);
+    try std.testing.expectEqual(catalog.ReleaseChannel.preview, try e.getChannel("kasaterm"));
+    try std.testing.expectEqual(@as(usize, 0), e.queue_len);
+    try std.testing.expectEqual(Phase.idle, st.phase);
+    try std.testing.expect(st.digest == null);
+    try std.testing.expectError(error.SelectionChanged, e.installOne(pending));
+
+    st.phase = .waiting_quit;
+    try e.setChannel("kasaterm", .stable);
+    try std.testing.expectEqual(Phase.idle, st.phase);
+    try std.testing.expectEqual(catalog.ReleaseChannel.preview, try other.getChannel("kasadesk"));
+    const data = try tmp.dir.readFileAlloc(io, "channels.json", gpa, .limited(1024));
+    defer gpa.free(data);
+    try std.testing.expectEqualStrings("{\"kasadesk\":\"preview\",\"kasaterm\":\"stable\"}", data);
+
+    st.phase = .downloading;
+    const downloading: Ticket = .{ .i = i, .generation = st.generation };
+    try other.setChannel("kasaterm", .preview);
+    e.running = 1;
+    e.installTask(downloading);
+    try std.testing.expectEqual(Phase.idle, st.phase);
+    try std.testing.expect(st.digest == null);
+    try e.setChannel("kasaterm", .stable);
+
+    const guard = try channels.acquire(io, dir, "kasaterm");
+    defer guard.close(io);
+    try std.testing.expectError(error.WouldBlock, other.setChannel("kasaterm", .preview));
+    try std.testing.expectEqual(catalog.ReleaseChannel.stable, try other.getChannel("kasaterm"));
+    try other.setChannel("kasadesk", .stable);
+    try std.testing.expectError(error.UnsupportedChannel, e.setChannel("kasa-browser", .preview));
+}
+
+test "older or equal builds cannot replace a newer installed build" {
+    try std.testing.expect(!isNewer("2.0.0-rc.2", "2.0.0-rc.1"));
+    try std.testing.expect(!isNewer("2.0.0", "2.0.0-rc.2"));
+    try std.testing.expect(!isNewer("2.0.0+one", "2.0.0+two"));
+    try std.testing.expect(!isNewer("2.0.1", "2.0.0"));
+    try std.testing.expect(isNewer("2.0.0-rc.2", "2.0.0"));
+    try std.testing.expect(!isNewer("2026.11.27.0143", "2026.11.27.0142"));
+    try std.testing.expect(isNewer("2026.11.27.0143", "2026.11.27.0144"));
 }
