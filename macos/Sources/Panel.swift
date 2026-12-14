@@ -340,6 +340,7 @@ private struct SignInCard: View {
                 ProviderButton(provider: .google) { login("google") }
                 ProviderButton(provider: .github) { login("github") }
             }
+            LegalLinks()
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -707,6 +708,10 @@ private struct Footer: View {
                 }
                 Button(T("check_again"), action: refresh)
                 Toggle(T("open_at_login"), isOn: Binding(get: { atLogin }, set: setLogin))
+                Divider()
+                ForEach(LegalDocument.allCases, id: \.self) { document in
+                    Button(document.title) { NSWorkspace.shared.open(document.url) }
+                }
                 if let fleet = state.fleet, fleet.signedIn {
                     Divider()
                     Button(T("sign_out_of_named", Brand.shared.account, fleet.name), action: logout)

@@ -62,6 +62,29 @@ struct Brand: Decodable {
 /// 화면 글 한 줄 — `T("summary_local", "\(n)")`.
 func T(_ key: String, _ args: String...) -> String { Brand.shared.t(key, args) }
 
+enum LegalDocument: String, CaseIterable {
+    case terms
+    case privacy
+
+    var title: String { T(self == .terms ? "terms_of_service" : "privacy_policy") }
+
+    var url: URL {
+        let languagePath = Brand.lang == "en" ? "en/" : ""
+        return URL(string: "https://kasa.page/\(languagePath)\(rawValue)/")!
+    }
+}
+
+struct LegalLinks: View {
+    var body: some View {
+        HStack(spacing: 16) {
+            ForEach(LegalDocument.allCases, id: \.self) { document in
+                Link(document.title, destination: document.url)
+            }
+        }
+        .font(.footnote)
+    }
+}
+
 extension PlatformColor {
     convenience init(hexString: String) {
         let hex = UInt32(hexString.dropFirst(), radix: 16) ?? 0

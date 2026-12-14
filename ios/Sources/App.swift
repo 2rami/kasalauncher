@@ -71,6 +71,9 @@ struct HomeView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, 8)
                 }
+                LegalLinks()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)

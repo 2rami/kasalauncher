@@ -197,7 +197,7 @@ const Palette = struct {
     }
 };
 
-const Action = union(enum) { refresh, update_all, everywhere, install: usize, row: usize, menu, device_install: usize, login_google, login_github, cancel_login };
+const Action = union(enum) { refresh, update_all, everywhere, install: usize, row: usize, menu, device_install: usize, login_google, login_github, cancel_login, open_terms, open_privacy };
 const Hit = struct { rect: w.RectF, action: Action };
 
 const Ui = struct {
@@ -217,6 +217,8 @@ const Ui = struct {
     menu_logout_text: [:0]const u16 = L(""),
     menu_check_text: [:0]const u16 = L(""),
     menu_login_text: [:0]const u16 = L(""),
+    menu_terms_text: [:0]const u16 = L(""),
+    menu_privacy_text: [:0]const u16 = L(""),
     hwnd: w.HWND = undefined,
     raw: []u8 = &.{},
     parsed: ?std.json.Parsed(StateView) = null,
@@ -291,6 +293,8 @@ pub fn main(init: std.process.Init) !void {
     ui.menu_logout_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.f(&label_buf, "sign_out_of", &.{look.t("account")}));
     ui.menu_check_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.t("check_again"));
     ui.menu_login_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.t("open_at_login"));
+    ui.menu_terms_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.t("terms_of_service"));
+    ui.menu_privacy_text = try std.unicode.utf8ToUtf16LeAllocZ(a, look.t("privacy_policy"));
     loadLogos();
     readTheme();
     const inst = w.GetModuleHandleW(null);
@@ -464,6 +468,8 @@ fn act(a: Action) void {
         .login_google => ui.fleet.requestLogin(.google),
         .login_github => ui.fleet.requestLogin(.github),
         .cancel_login => ui.fleet.cancelLogin(),
+        .open_terms => openLegal(if (ui.look.lang == .ko) L("https://kasa.page/terms/") else L("https://kasa.page/en/terms/")),
+        .open_privacy => openLegal(if (ui.look.lang == .ko) L("https://kasa.page/privacy/") else L("https://kasa.page/en/privacy/")),
         .install => |i| if (ui.state()) |st| {
             if (i < st.apps.len) ui.eng.requestInstall(st.apps[i].id) catch {};
         },
@@ -471,6 +477,10 @@ fn act(a: Action) void {
         .menu => panelMenu(),
     }
     poll();
+}
+
+fn openLegal(url: [:0]const u16) void {
+    _ = w.ShellExecuteW(ui.hwnd, L("open"), url, null, null, 1);
 }
 
 fn openApp(i: usize) void {
@@ -504,7 +514,7 @@ fn layoutHeight(st: ?StateView) f32 {
     return y + 10 + 22 + 12;
 }
 
-const signin_card_h = 12 + 51 + 12 + 34 + 6 + 34 + 12;
+const signin_card_h = 12 + 51 + 12 + 34 + 6 + 34 + 8 + 28 + 12;
 
 fn devicesHeight(fv: ?FleetView) f32 {
     const f = fv orelse return 0;
@@ -628,6 +638,8 @@ fn runMenuChoice(choice: usize) void {
         5 => ui.fleet.logout(),
         6 => if (kasatermIndex()) |i| openApp(i),
         7 => quitKasaterm(),
+        8 => act(.open_terms),
+        9 => act(.open_privacy),
         else => {},
     }
 }
@@ -635,7 +647,7 @@ fn runMenuChoice(choice: usize) void {
 /// 알림 영역 아이콘의 오른쪽 메뉴(`from_tray`)와 판의 … 메뉴. 카사텀이 깔려 있으면 맨 위에 카사텀 열기·끝내기가 온다 —
 /// 런처가 도는 동안 카사텀은 제 알림 영역 아이콘을 내리고 그 메뉴 일을 여기 맡긴다(카사텀 `tray.rs`).
 fn launcherMenu(from_tray: bool) void {
-    var items: [12]MenuEntry = undefined;
+    var items: [14]MenuEntry = undefined;
     var n: usize = 0;
     var open_buf: [96]u16 = undefined;
     var quit_buf: [96]u16 = undefined;
@@ -666,6 +678,10 @@ fn launcherMenu(from_tray: bool) void {
         items[n + 1] = .{ .id = 5, .text = ui.menu_logout_text };
         n += 2;
     }
+    items[n] = .{ .id = 0, .text = null };
+    items[n + 1] = .{ .id = 8, .text = ui.menu_terms_text };
+    items[n + 2] = .{ .id = 9, .text = ui.menu_privacy_text };
+    n += 3;
     items[n] = .{ .id = 0, .text = null };
     items[n + 1] = .{ .id = 3, .text = ui.menu_quit_text };
     n += 2;
@@ -1112,6 +1128,11 @@ fn drawDevices(g: *w.GpGraphics, f: Fonts, fv: FleetView, top: f32, W: f32) f32 
         const dark_logo = if (ui.dark) ui.logos[2] else ui.logos[1];
         providerButton(g, f, .{ .x = r.x + ui.s(12), .y = by, .w = r.w - ui.s(24), .h = ui.s(34) }, ui.look.t("signin_google"), ui.logos[0], .login_google);
         providerButton(g, f, .{ .x = r.x + ui.s(12), .y = by + ui.s(40), .w = r.w - ui.s(24), .h = ui.s(34) }, ui.look.t("signin_github"), dark_logo, .login_github);
+        const link_x = r.x + ui.s(12);
+        const link_y = by + ui.s(82);
+        const link_w = (r.w - ui.s(32)) / 2;
+        textButton(g, f, .{ .x = link_x, .y = link_y, .w = link_w, .h = ui.s(28) }, ui.look.t("terms_of_service"), .open_terms);
+        textButton(g, f, .{ .x = link_x + link_w + ui.s(8), .y = link_y, .w = link_w, .h = ui.s(28) }, ui.look.t("privacy_policy"), .open_privacy);
         y += r.h;
     }
 
