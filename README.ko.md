@@ -26,10 +26,10 @@
 
 | 플랫폼 | 파일 |
 |---|---|
-| macOS (Apple Silicon) | `KasaLauncher-<판>-macos-arm64.dmg`, 열어서 응용 프로그램 폴더로 옮긴다 |
-| Windows (x64) | `KasaLauncher-<판>-windows-x86_64.zip`, 풀고 `KasaLauncher.exe`를 실행한다 |
+| macOS (Apple Silicon) | `KasaLauncher-<버전>-macos-arm64.dmg`, 열어서 응용 프로그램 폴더로 옮긴다 |
+| Windows (x64) | `KasaLauncher-<버전>-windows-x86_64.zip`, 풀고 `KasaLauncher.exe`를 실행한다 |
 
-macOS 런처는 새 판이 나오면 스스로 업데이트한다.
+macOS 런처는 새 버전이 나오면 스스로 업데이트한다.
 
 ## 앱
 
@@ -42,11 +42,11 @@ macOS 런처는 새 판이 나오면 스스로 업데이트한다.
 | <img src="brand/apps/kasa-studio.png" width="40" alt=""> | [KasaStudio](https://github.com/2rami/kasa-studio) | Live2D 방송 작업실 |
 | <img src="brand/apps/kasarig.png" width="40" alt=""> | [KasaRig](https://github.com/2rami/kasarig) | Live2D 리그를 살펴보고 고친다 |
 
-모두 macOS와 Windows에서 돈다. 목록은 [catalog/catalog.json](catalog/catalog.json)에서 오고, 플랫폼별 설치 파일 규칙도 거기 있다. 카사펫은 공개 배포판이 없어서 이미 깔린 맥에서만 줄이 보인다.
+모두 macOS와 Windows에서 돈다. 목록은 [catalog/catalog.json](catalog/catalog.json)에서 오고, 플랫폼별 설치 파일 규칙도 거기 있다. 카사펫은 공개 배포 버전이 없어서 이미 깔린 맥에서만 줄이 보인다.
 
 ## 설치와 업데이트
 
-런처를 열고 앱 줄의 설치나 업데이트를 누른다. 앱이 켜져 있으면 새 판을 먼저 받아 두고, 앱이 꺼진 뒤 바꿔 넣는다. 모든 파일은 설치 전에 SHA-256과 서명을 확인하고, 깔린 판보다 높은 판만 넣는다.
+런처를 열고 앱 줄의 설치나 업데이트를 누른다. 앱이 켜져 있으면 새 버전을 먼저 받아 두고, 앱이 꺼진 뒤 바꿔 넣는다. 모든 파일은 설치 전에 SHA-256과 서명을 확인하고, 깔린 버전보다 높은 버전만 넣는다.
 
 ## 채널
 
@@ -61,11 +61,11 @@ kasalauncher-cli channel kasaterm           # 지금 고른 채널 보기
 
 ## 내 기기
 
-KASA 계정으로 로그인하면 같은 계정의 런처끼리 서로의 앱 판을 본다. 「모든 기기 업데이트」를 누르면 다른 기기에도 업데이트를 맡기고, 그 진행 막대가 내 화면에서 움직인다. 이 기기의 설치와 업데이트 확인은 로그인 없이도 된다. Windows에서 컴퓨터 전체에 깔리는 MSI는 그 기기에서 관리자 승인이 필요하다.
+KASA 계정으로 로그인하면 같은 계정의 런처끼리 서로의 앱 버전을 본다. 「모든 기기 업데이트」를 누르면 다른 기기에도 업데이트를 맡기고, 그 진행 막대가 내 화면에서 움직인다. 이 기기의 설치와 업데이트 확인은 로그인 없이도 된다. Windows에서 컴퓨터 전체에 깔리는 MSI는 그 기기에서 관리자 승인이 필요하다.
 
 ## 아이폰
 
-아이폰 런처는 데스크톱 런처들의 리모컨이다. 같은 KASA 계정이면 내 기기와 진행 막대가 실시간으로 뜨고, 어느 기기에든 업데이트를 맡길 수 있다. 아이폰 자신은 앱을 업데이트하지 않는다. 관리자 계정에는 이 아이폰에 깔 수 있는 Ad Hoc 판 목록도 보이고, 누르면 설치 페이지가 열린다.
+아이폰 런처는 데스크톱 런처들의 리모컨이다. 같은 KASA 계정이면 내 기기와 진행 막대가 실시간으로 뜨고, 어느 기기에든 업데이트를 맡길 수 있다. 아이폰 자신은 앱을 업데이트하지 않는다. 관리자 계정에는 이 아이폰에 깔 수 있는 Ad Hoc 버전 목록도 보이고, 누르면 설치 페이지가 열린다.
 
 ## 소스에서 빌드
 

@@ -1,5 +1,5 @@
-//! 업데이트 창구 — GitHub 릴리스가 아닌 앱(카사브라우저)의 최신 판. 누구나 읽는 공개 창구다. 창구 규약은 카사브라우저 레포 `docs/updates.md`:
-//! `GET <url>/v1/<platform>/latest.json` → `revision`·`commitTime`·`file`·`size`·`sha256`, 판은 `<url>/v1/files/<file>`.
+//! 업데이트 창구 — GitHub 릴리스가 아닌 앱(카사브라우저)의 최신 버전. 누구나 읽는 공개 창구다. 창구 규약은 카사브라우저 레포 `docs/updates.md`:
+//! `GET <url>/v1/<platform>/latest.json` → `revision`·`commitTime`·`file`·`size`·`sha256`, 버전은 `<url>/v1/files/<file>`.
 const std = @import("std");
 const github = @import("github.zig");
 const relay = @import("relay.zig");
@@ -35,7 +35,7 @@ pub fn fetchLatest(arena: std.mem.Allocator, client: *std.http.Client, base: []c
     };
 }
 
-/// 매일 판의 판 번호 — 커밋 시각을 UTC 로 맞춰 `2026.11.27.0143`. 점으로 나눈 숫자라 `catalog.compareVersions` 로 비교된다.
+/// 매일 쓰는 버전의 버전 번호 — 커밋 시각을 UTC 로 맞춰 `2026.11.27.0143`. 점으로 나눈 숫자라 `catalog.compareVersions` 로 비교된다.
 /// 창구는 `+09:00` 처럼 시간대를 붙이고 Go 빌드 기록(`vcs.time`)은 `Z` 라 같은 커밋이 같은 번호가 되게 UTC 로 바꾼다.
 pub fn commitVersion(arena: std.mem.Allocator, stamp: []const u8) ![]const u8 {
     if (stamp.len < 19 or stamp[4] != '-' or stamp[7] != '-' or stamp[10] != 'T') return error.BadTime;

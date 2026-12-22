@@ -1,4 +1,4 @@
-//! 카탈로그 — 런처가 아는 앱과 각 OS의 설치 파일을 찾는 규칙. 앱의 최신 판은 각 앱의 GitHub 릴리스에서, `channel` 이 있는 앱은
+//! 카탈로그 — 런처가 아는 앱과 각 OS의 설치 파일을 찾는 규칙. 앱의 최신 버전은 각 앱의 GitHub 릴리스에서, `channel` 이 있는 앱은
 //! 그 공개 업데이트 창구(`channel.zig`)에서 온다.
 const std = @import("std");
 
@@ -30,7 +30,7 @@ pub const MacOS = struct {
     /// 있으면 받은 앱의 서명 팀이 이것이어야 설치한다.
     team: ?[]const u8 = null,
     package: Package = .dmg,
-    /// 있으면 깔린 판을 Info.plist 가 아니라 이 실행 파일의 Go 빌드 기록(`vcs.time`)에서 읽는다 — 매일 판은 판 번호가 늘 같다.
+    /// 있으면 깔린 버전을 Info.plist 가 아니라 이 실행 파일의 Go 빌드 기록(`vcs.time`)에서 읽는다 — 매일 쓰는 버전은 버전 번호가 늘 같다.
     go_executable: ?[]const u8 = null,
     /// zip 에 같이 든 명령줄 도구. `~/<cli_dir>/<cli>` 에 놓고 `~/.local/bin/<cli>` 로 잇는다.
     cli: ?[]const u8 = null,
@@ -39,7 +39,7 @@ pub const MacOS = struct {
 
 pub const Windows = struct {
     asset: []const u8,
-    /// 설치 목록(Uninstall 키)의 DisplayName. 설치된 판을 읽는 데 쓴다. zip 앱은 새로 깔 폴더 이름.
+    /// 설치 목록(Uninstall 키)의 DisplayName. 설치된 버전을 읽는 데 쓴다. zip 앱은 새로 깔 폴더 이름.
     display_name: []const u8,
     /// 설치 폴더 안의 실행 파일(`bin\\app.exe` 처럼 폴더 안쪽 경로도 된다). 돌고 있나 볼 때는 파일 이름만 쓴다.
     exe: []const u8,
@@ -60,7 +60,7 @@ pub const App = struct {
     name_en: []const u8 = "",
     tagline_en: []const u8 = "",
     repo: []const u8 = "",
-    /// 있으면 GitHub 대신 이 주소(`https://호스트`)의 업데이트 창구에서 최신 판을 읽는다.
+    /// 있으면 GitHub 대신 이 주소(`https://호스트`)의 업데이트 창구에서 최신 버전을 읽는다.
     channel: ?[]const u8 = null,
     /// 서명된 업데이트 매니페스트만 사용한다.
     manifest: bool = false,
@@ -68,7 +68,7 @@ pub const App = struct {
     /// 받아 올 곳이 없는 앱(비공개 레포에서 손으로 지어 쓰는 것) — 깔려 있을 때만 줄이 서고 열기만 한다. 업데이트·설치·다른
     /// 기기 보고에 끼지 않는다.
     local: bool = false,
-    /// 런처 자신. 화면 목록에 서지 않고, 새 판이 나오면 묻지 않고 받아 제 번들을 바꿔 넣은 뒤 새 판으로 다시 뜬다.
+    /// 런처 자신. 화면 목록에 서지 않고, 새 버전이 나오면 묻지 않고 받아 제 번들을 바꿔 넣은 뒤 새 버전으로 다시 뜬다.
     launcher: bool = false,
     macos: ?MacOS = null,
     windows: ?Windows = null,
@@ -140,7 +140,7 @@ fn relativePath(path: []const u8) bool {
     return true;
 }
 
-/// 창구는 https 호스트 하나 — 판 주소가 그 뒤에 붙는다.
+/// 창구는 https 호스트 하나 — 버전 주소가 그 뒤에 붙는다.
 fn validChannel(url: []const u8) bool {
     if (!std.mem.startsWith(u8, url, "https://")) return false;
     const host = url["https://".len..];
@@ -156,7 +156,7 @@ fn validRepo(repo: []const u8) bool {
     return std.mem.indexOf(u8, repo, "..") == null;
 }
 
-/// 번들 이름은 설치 폴더 바로 아래의 `.app` 하나여야 한다 — 바꿔 넣기·옛 판 지우기가 이 이름으로 경로를 짓는다.
+/// 번들 이름은 설치 폴더 바로 아래의 `.app` 하나여야 한다 — 바꿔 넣기·이전 버전 지우기가 이 이름으로 경로를 짓는다.
 pub fn checkBundleName(name: []const u8) !void {
     if (name.len < 5 or name.len > 80 or !std.mem.endsWith(u8, name, ".app")) return error.InvalidBundleName;
     if (name[0] == '.' or std.mem.indexOfAny(u8, name, "/\\:\x00") != null) return error.InvalidBundleName;
@@ -186,7 +186,7 @@ pub fn globMatch(pattern: []const u8, text: []const u8) bool {
     return p == pattern.len;
 }
 
-/// 점으로 나눈 숫자 판의 크기 비교. 숫자가 아닌 꼬리(`-beta` 등)는 무시한다.
+/// 점으로 나눈 숫자 버전의 크기 비교. 숫자가 아닌 꼬리(`-beta` 등)는 무시한다.
 pub fn compareVersions(a: []const u8, b: []const u8) std.math.Order {
     var ia = std.mem.splitScalar(u8, a, '.');
     var ib = std.mem.splitScalar(u8, b, '.');
@@ -224,7 +224,7 @@ test "자산 패턴" {
     try std.testing.expect(!globMatch("kasaterm-v*-windows-x86_64.msi", "kasaterm-v0.2.286-windows-x86_64-portable.zip"));
 }
 
-test "판 비교" {
+test "버전 비교" {
     try std.testing.expectEqual(std.math.Order.lt, compareVersions("0.2.280", "0.2.286"));
     try std.testing.expectEqual(std.math.Order.gt, compareVersions("0.10.0", "0.9.9"));
     try std.testing.expectEqual(std.math.Order.eq, compareVersions("1.0", "1.0.0"));
@@ -245,7 +245,7 @@ test "번들 이름은 폴더 밖을 못 가리킨다" {
     try std.testing.expectError(error.InvalidBundleName, checkBundleName("Kasa"));
 }
 
-test "로컬 앱은 받을 곳 없이 서고, 받을 곳·윈도우 판은 달 수 없다" {
+test "로컬 앱은 받을 곳 없이 서고, 받을 곳·윈도우 버전은 달 수 없다" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

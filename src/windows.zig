@@ -1,4 +1,4 @@
-//! Windows — 설치 목록(Uninstall 키)에서 판 읽기, 실행 파일 이름으로 돌고 있나 보기, MSI·zip 설치.
+//! Windows — 설치 목록(Uninstall 키)에서 버전 읽기, 실행 파일 이름으로 돌고 있나 보기, MSI·zip 설치.
 //! 컴퓨터 전체 MSI 는 msiexec 를 관리자 승인(UAC)으로, 사용자별 MSI 는 승인 없이 띄운다. zip 앱(카사브라우저)은 사용자 폴더에 풀어
 //! `BUILD.json` 이 적은 파일마다 SHA-256 을 맞춰 본 뒤 폴더째 바꿔 넣는다 — 그 묶음엔 코드 서명이 없어 이것이 마지막 문이다.
 const std = @import("std");
@@ -134,7 +134,7 @@ fn expandEnv(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
     return out.items;
 }
 
-/// 같은 이름이 여럿 있으면(옛 설치가 남은 경우) 가장 높은 판을 쓴다.
+/// 같은 이름이 여럿 있으면(옛 설치가 남은 경우) 가장 높은 버전을 쓴다.
 fn findRegistered(arena: std.mem.Allocator, io: Io, display_name: []const u8, signed_feed: bool) ?Installed {
     var best: ?Installed = null;
     const roots = [_]struct { root: HKEY, sam: u32 }{
@@ -292,7 +292,7 @@ pub fn askSelfUpdate(gpa: std.mem.Allocator, io: Io, home: []const u8, dir: []co
 }
 
 /// zip 을 `<dest>.next` 에 풀고 `BUILD.json` 을 맞춘 뒤 `<dest>` ↔ `<dest>.previous` 로 바꿔 넣는다(카사브라우저
-/// `install-osr-windows.ps1` 과 같은 검사·같은 자리). 등록 기록 `registration-before` 는 기기의 것이라 새 판으로 옮긴다.
+/// `install-osr-windows.ps1` 과 같은 검사·같은 자리). 등록 기록 `registration-before` 는 기기의 것이라 새 버전으로 옮긴다.
 fn installZip(gpa: std.mem.Allocator, io: Io, zip: []const u8, dest_in: []const u8) !void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -360,7 +360,7 @@ const Build = struct {
     files: std.json.ArrayHashMap([]const u8) = .{},
 };
 
-/// 묶음은 만든 그대로만 깐다 — `BUILD.json` 이 적은 파일마다 SHA-256 이 맞아야 하고, 시험용(e2e) 판은 받지 않는다.
+/// 묶음은 만든 그대로만 깐다 — `BUILD.json` 이 적은 파일마다 SHA-256 이 맞아야 하고, 시험용(e2e) 버전은 받지 않는다.
 fn verifyBuild(arena: std.mem.Allocator, io: Io, folder: []const u8) !void {
     const text = Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}\\BUILD.json", .{folder}), arena, .limited(4 * 1024 * 1024)) catch return error.BuildRecordMissing;
     const b = std.json.parseFromSliceLeaky(Build, arena, withoutBom(text), .{ .ignore_unknown_fields = true }) catch return error.BuildRecordMissing;

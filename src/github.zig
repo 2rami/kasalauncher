@@ -1,4 +1,4 @@
-//! 앱의 최신 판 — GitHub 릴리스 목록에서 이 OS의 설치 파일이 있는 가장 새 릴리스를 고른다.
+//! 앱의 최신 버전 — GitHub 릴리스 목록에서 이 OS의 설치 파일이 있는 가장 새 릴리스를 고른다.
 const std = @import("std");
 const Io = std.Io;
 const catalog = @import("catalog.zig");

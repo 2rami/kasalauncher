@@ -1,4 +1,4 @@
-//! OS 갈래 — 엔진은 이것만 부른다: 설치된 판 찾기, 돌고 있나, 받은 파일 설치, 스스로 업데이트하는 앱 깨우기.
+//! OS 갈래 — 엔진은 이것만 부른다: 설치된 버전 찾기, 돌고 있나, 받은 파일 설치, 스스로 업데이트하는 앱 깨우기.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;

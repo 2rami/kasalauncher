@@ -6,7 +6,7 @@ const app_icons = [_][]const u8{ "kasaterm", "kasadesk", "kasalite", "kasa-brows
 /// 맥의 LaunchServices(`macos.zig` `locate`) — 정적 라이브러리는 Swift 링크(`macos/build-app.sh`)가 같은 틀을 붙인다.
 fn linkMac(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget) void {
     if (target.result.os.tag != .macos) return;
-    // 판 번호를 박은 대상(`-Dtarget=aarch64-macos.14.0`)은 호스트 SDK 를 저절로 보지 않는다.
+    // 버전 번호를 박은 대상(`-Dtarget=aarch64-macos.14.0`)은 호스트 SDK 를 저절로 보지 않는다.
     if (std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result)) |sdk| {
         m.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
         m.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });

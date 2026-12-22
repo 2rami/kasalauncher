@@ -31,7 +31,7 @@ struct Device: Decodable, Identifiable, Equatable {
     var working: RemoteApp? { apps.first(where: \.busy) }
 }
 
-/// 관문이 주는 아이폰 앱 판 하나(`/relay/launcher/ios-apps`).
+/// 관문이 주는 아이폰 앱 버전 하나(`/relay/launcher/ios-apps`).
 struct PhoneApp: Decodable, Identifiable, Equatable {
     let bundle_id: String
     let title: String
@@ -50,8 +50,8 @@ private struct Session: Codable {
     var token: String
 }
 
-/// 아이폰 런처 — 데스크톱 런처들의 판을 보고 업데이트를 맡기는 리모컨, 그리고 카사 아이폰 앱의 설치 창구.
-/// 관문 규약은 카사텀 레포 `crates/kasa-gateway/src/gateway_launcher.rs`. 아이폰 자신은 판을 올리지 않는다 — 기기 목록엔 데스크톱만 뜬다.
+/// 아이폰 런처 — 데스크톱 런처들의 버전을 보고 업데이트를 맡기는 리모컨, 그리고 카사 아이폰 앱의 설치 창구.
+/// 관문 규약은 카사텀 레포 `crates/kasa-gateway/src/gateway_launcher.rs`. 아이폰 자신은 버전을 올리지 않는다 — 기기 목록엔 데스크톱만 뜬다.
 @MainActor
 @Observable
 final class Client {
@@ -76,7 +76,7 @@ final class Client {
         gateway = (env["KASALAUNCHER_GATEWAY"] ?? "https://kasaterm.kasa.page").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         appNames = Self.loadAppNames()
         #if DEBUG
-        // 시험 관문에 붙어 화면을 찍을 때만 — 출시판에는 없다.
+        // 시험 관문에 붙어 화면을 찍을 때만 — 출시 버전에는 없다.
         if let token = env["KASALAUNCHER_TOKEN"] {
             session = Session(gateway: gateway, account: env["KASALAUNCHER_ACCOUNT"] ?? "test", display_name: nil, token: token)
         }
@@ -219,7 +219,7 @@ final class Client {
 
     // MARK: 관문
 
-    /// 관문에 25초씩 걸어 두고 다른 기기의 판이 바뀌거나 시간이 다 되면 돌아온다 — 진행 막대가 이 화면에서도 따라 움직인다.
+    /// 관문에 25초씩 걸어 두고 다른 기기의 버전이 바뀌거나 시간이 다 되면 돌아온다 — 진행 막대가 이 화면에서도 따라 움직인다.
     private func syncLoop() async {
         var backoff: UInt64 = 0
         while !Task.isCancelled, let token = session?.token {

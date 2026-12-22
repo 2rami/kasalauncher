@@ -1,4 +1,4 @@
-//! Windows 화면 — 알림 영역 아이콘과, 누르면 작업 표시줄 위에 뜨는 판. 맥 판(`macos/Sources`)과 같은 모양을
+//! Windows 화면 — 알림 영역 아이콘과, 누르면 작업 표시줄 위에 뜨는 판. 맥 버전(`macos/Sources`)과 같은 모양을
 //! GDI+ 로 그린다. 엔진은 같은 프로세스에서 돌고, 판은 엔진 상태(JSON)를 짧게 다시 읽어 그린다.
 const std = @import("std");
 const Io = std.Io;
@@ -962,7 +962,7 @@ fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.Re
     addHit(r, .{ .row = i });
 
     const icon: w.RectF = .{ .x = r.x + ui.s(10), .y = r.y + ui.s(9), .w = ui.s(40), .h = ui.s(40) };
-    // 실어 온 아이콘이 먼저다 — 깔린 실행 파일의 아이콘은 판마다 달라(옛 MSI 의 우산·모니터) 맥 판과 얼굴이 어긋났다.
+    // 실어 온 아이콘이 먼저다 — 깔린 실행 파일의 아이콘은 버전마다 달라(옛 MSI 의 우산·모니터) 맥 버전과 얼굴이 어긋났다.
     if (bundledIcon(a.id)) |bmp| {
         _ = w.GdipDrawImageRect(g, bmp, icon.x, icon.y, icon.w, icon.h);
     } else if (!drawAppIcon(g, hdc, a, icon)) drawMonogram(g, f, a, icon);

@@ -77,7 +77,7 @@ struct LauncherState: Decodable, Equatable {
     let error: String
     let apps: [AppItem]
     let fleet: FleetState?
-    /// 엔진이 런처 번들을 새 판으로 바꿔 넣었으면 그 `.app`.
+    /// 엔진이 런처 번들을 새 버전으로 바꿔 넣었으면 그 `.app`.
     let restart: String?
 
     static let empty = LauncherState(os: "macos", checking: true, checked_at_ms: 0, error: "", apps: [], fleet: nil, restart: nil)
@@ -209,7 +209,7 @@ final class Launcher {
         schedule(fast: state.busy || signingIn || state.remoteBusy || state.apps.contains { $0.phase == .waiting_quit })
     }
 
-    /// 새 판을 따로 띄우고, 뜨면 이 옛 판이 끝난다. 못 띄우면 옛 판이 그대로 남는다.
+    /// 새 버전을 따로 띄우고, 뜨면 이 이전 버전이 끝난다. 못 띄우면 이전 버전이 그대로 남는다.
     private func relaunch(_ path: String) {
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true

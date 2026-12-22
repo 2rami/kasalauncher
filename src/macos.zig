@@ -1,4 +1,4 @@
-//! macOS — 설치된 판 읽기, 실행 중인지 보기, dmg·zip 에서 `.app` 을 꺼내 바꿔 넣기.
+//! macOS — 설치된 버전 읽기, 실행 중인지 보기, dmg·zip 에서 `.app` 을 꺼내 바꿔 넣기.
 //! 도구는 절대 경로로 부른다 — 라이브러리로 실릴 때는 PATH 가 비어 있을 수 있다.
 const std = @import("std");
 const Io = std.Io;
@@ -142,7 +142,7 @@ pub fn askSelfUpdate(gpa: std.mem.Allocator, io: Io, home: []const u8, dir: []co
     if (!result.term.success()) return error.CommandFailed;
 }
 
-/// zip 의 `.app` 을 풀어 서명 팀을 보고 바꿔 넣는다(옛 판은 `.이름.app.previous`).
+/// zip 의 `.app` 을 풀어 서명 팀을 보고 바꿔 넣는다(이전 버전은 `.이름.app.previous`).
 fn installZipApp(gpa: std.mem.Allocator, io: Io, opts: InstallOptions) !void {
     try catalog.checkBundleName(opts.bundle);
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -218,7 +218,7 @@ pub fn installDmg(gpa: std.mem.Allocator, io: Io, opts: InstallOptions) !void {
     try swapInto(arena, io, src, opts);
 }
 
-/// `src` 의 앱을 설치 자리 옆에 복사해 서명을 다시 보고, 옛 판을 `.이름.app.previous` 로 비켜 놓은 뒤 이름을 바꿔 넣는다.
+/// `src` 의 앱을 설치 자리 옆에 복사해 서명을 다시 보고, 이전 버전을 `.이름.app.previous` 로 비켜 놓은 뒤 이름을 바꿔 넣는다.
 fn swapInto(arena: std.mem.Allocator, io: Io, src: []const u8, opts: InstallOptions) !void {
     try Io.Dir.cwd().createDirPath(io, opts.dest_dir);
     var dest = try Io.Dir.openDirAbsolute(io, opts.dest_dir, .{});

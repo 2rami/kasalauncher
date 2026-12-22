@@ -1,4 +1,4 @@
-//! 엔진 — 앱마다 설치된 판·최신 판·진행 상태를 쥐고, 뒤 스레드 하나가 확인과 설치를 차례로 한다.
+//! 엔진 — 앱마다 설치된 버전·최신 버전·진행 상태를 쥐고, 뒤 스레드 하나가 확인과 설치를 차례로 한다.
 //! 화면(맥 Swift·Windows Win32)과 CLI 가 같은 엔진을 쓰고, 상태는 JSON 한 덩이로 읽어 간다.
 const std = @import("std");
 const Io = std.Io;
@@ -13,7 +13,7 @@ const manifest = @import("manifest.zig");
 const brand = @import("brand.zig");
 const builtin = @import("builtin");
 
-/// `unknown` 은 최신 판을 아직 한 번도 못 읽은 것, `failed` 는 설치가 실패한 것이다.
+/// `unknown` 은 최신 버전을 아직 한 번도 못 읽은 것, `failed` 는 설치가 실패한 것이다.
 /// `local` — 받아 올 곳이 없는 앱이 깔려 있다(`catalog.App.local`). 열기만 한다.
 pub const Status = enum { checking, not_installed, update_available, up_to_date, unreleased, unsupported, unknown, failed, local };
 pub const Phase = enum { idle, queued, waiting_quit, downloading, verifying, installing };
@@ -108,7 +108,7 @@ pub const Engine = struct {
     running: usize = 0,
     swap: Io.Mutex = .init,
     self_bundle: []const u8 = "",
-    /// 런처가 제 번들을 새 판으로 바꿔 넣었으면 그 `.app` — 화면이 그것을 띄우고 스스로 끝난다.
+    /// 런처가 제 번들을 새 버전으로 바꿔 넣었으면 그 `.app` — 화면이 그것을 띄우고 스스로 끝난다.
     restart: Text(1024) = .{},
     /// 로그인했으면 내 기기들 묶음. 상태 JSON 에 같이 싣는다.
     fleet: ?*fleet.Fleet = null,
@@ -536,7 +536,7 @@ pub const Engine = struct {
             if (platform.askSelfUpdate(e.gpa, e.io, e.home, candidate.installed_dir, sp)) |_| return .delegated else |_| {}
         }
 
-        // 같은 파일 이름으로 새 판을 게시하거나 두 런처가 동시에 받아도 검증한 바이트를 설치한다.
+        // 같은 파일 이름으로 새 버전을 게시하거나 두 런처가 동시에 받아도 검증한 바이트를 설치한다.
         const work_dir = try std.fs.path.join(arena, &.{ e.cache_dir, "work", app.id });
         const digest_dir = std.fmt.bytesToHex(candidate.digest, .lower);
         const downloads = try std.fs.path.join(arena, &.{ e.cache_dir, "downloads", app.id, &digest_dir });
@@ -682,7 +682,7 @@ pub const Engine = struct {
         return if (e.look.lang == .en and app.name_en.len > 0) app.name_en else app.name;
     }
 
-    /// 관문에 올리는 이 기기 판(`PUT /relay/launcher/state`). 다른 기기 화면에 그대로 뜬다.
+    /// 관문에 올리는 이 기기 버전(`PUT /relay/launcher/state`). 다른 기기 화면에 그대로 뜬다.
     pub fn reportJson(e: *Engine, gpa: std.mem.Allocator, device_name: []const u8) ![]u8 {
         e.mutex.lockUncancelable(e.io);
         defer e.mutex.unlock(e.io);
@@ -711,7 +711,7 @@ pub const Engine = struct {
                 .latest = if (st.latest.len > 0) st.latest.get() else null,
                 .status = st.status,
                 .phase = st.phase,
-                // 100 단계로 줄여 올린다 — 받는 동안 바이트마다 판이 바뀐 것으로 보이지 않게.
+                // 100 단계로 줄여 올린다 — 받는 동안 바이트마다 버전이 바뀐 것으로 보이지 않게.
                 .progress = @round(fraction * 100) / 100,
                 .message = st.message.get(),
             });
