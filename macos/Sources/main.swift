@@ -44,17 +44,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel = LauncherPanel(content: PanelView(launcher: launcher, neighbors: neighbors))
 
         badgeTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateBadge() }
+            MainActor.assumeIsolated { self?.tick() }
         }
         if ProcessInfo.processInfo.environment["KASALAUNCHER_OPEN"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.show() }
         }
     }
 
-    private func updateBadge() {
-        let badge = !launcher.state.updates.isEmpty
+    private func tick() {
+        let state = launcher.state
+        let badge = !state.updates.isEmpty
         statusItem.button?.image = Mark.menuBarImage(badge: badge)
-        statusItem.button?.toolTip = badge ? T("tooltip_updates", Brand.shared.name, "\(launcher.state.updates.count)") : Brand.shared.name
+        var tip = badge ? T("tooltip_updates", Brand.shared.name, "\(state.updates.count)") : Brand.shared.name
+        if let shells = state.kasaterm_shells, shells > 0, let kasaterm = state.apps.first(where: { $0.id == "kasaterm" }) {
+            tip += "\n" + T("tooltip_shells", kasaterm.name, "\(shells)")
+        }
+        statusItem.button?.toolTip = tip
+        if panel.isVisible { neighbors.refresh() }
     }
 
     @objc private func toggle() {

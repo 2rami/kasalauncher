@@ -21,6 +21,8 @@ void kl_logout(kl_engine *engine);
 /* app_id NULL means every update on that device. */
 int kl_remote_install(kl_engine *engine, const char *device_id, const char *app_id);
 int kl_install_everywhere(kl_engine *engine);
+/* Opens the settings window of a running (or just launched) Kasaterm. */
+void kl_kasaterm_settings(kl_engine *engine);
 /* Free the returned string with kl_free. */
 char *kl_state_json(kl_engine *engine);
 void kl_free(char *text);

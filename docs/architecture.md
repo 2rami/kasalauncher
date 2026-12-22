@@ -29,6 +29,7 @@ zig build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe          # zig-out/bin/
 | `src/download.zig` | 설치 파일의 SHA-256을 확인한다. 서명 매니페스트의 자산은 크기와 자산 서명도 확인한다 |
 | `src/fleet.zig` | 내 기기 — 카사 계정 로그인, 이 기기 버전 올리기, 다른 기기에 업데이트 맡기기 |
 | `src/relay.zig` | 카사 관문에 묻는 HTTP. 요청마다 마감을 둔다 |
+| `src/kasaterm.zig` | 카사텀이 백그라운드에서 돌리는 셸 수를 묻고, 카사텀 설정 창을 연다 |
 | `src/channel.zig` | GitHub 릴리스가 아닌 앱(카사브라우저)의 공개 업데이트 창구. 커밋 시각을 UTC 버전 번호(`2026.11.27.0143`)로 바꾼다 |
 | `src/macos.zig` | dmg 를 붙여 `.app` 을 꺼내고 서명 팀을 확인한 뒤 바꿔 넣는다. 이전 버전은 `.이름.app.previous` 로 남는다 |
 | `src/windows.zig` | 설치 목록(Uninstall 키)에서 버전을 읽고, MSI 를 관리자 승인으로 설치한다 |
@@ -42,12 +43,20 @@ zig build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe          # zig-out/bin/
 
 ### 메뉴 막대와 알림 영역
 
-맥은 메뉴 막대, Windows 는 알림 영역에 우산(카사텀이 쓰던 Lucide 우산) 하나로 선다. 카사텀은 런처가 도는 동안 제 우산을 내리고
-그 메뉴 일을 런처에 맡긴다 — 런처 메뉴(맥은 판의 …, Windows 는 아이콘 오른쪽 누름과 판의 …) 맨 위에 「카사텀 열기·끝내기」,
-맥은 카사펫 켜기·보이기·크기·말소리까지. 끝내기는 카사텀의 트레이 「종료」와 같은 길이다 — 맥은 분산 알림
-`com.kasa.kasaterm.quit`, Windows 는 카사텀 숨은 창 `kasaterm-session-end` 에 등록 메시지 `kasaterm.quit`. 카사펫은 카사텀
-`tray/pet.rs` 와 같은 약속(번들 `com.kasa.kasapet`, 분산 알림 `com.kasa.kasapet.control` 의 `zoom`·`volume`, 그 설정을 읽어 체크)이다.
-kasaos 셸은 런처 아이콘을 막대에 두고 다른 트레이 아이콘을 런처 창 아래에 표시한다(kasaos `windows/shell/tray.c`).
+맥은 메뉴 막대, Windows 는 알림 영역에 우산(Lucide 우산) 하나로 선다. 카사텀은 런처가 도는 동안 제 아이콘을 내리고
+그 일을 런처에 맡긴다.
+
+- **백그라운드 띠** — 카사텀 줄 아래에 「백그라운드에서 셸 N개 실행 중」과 … 메뉴(열기·설정·끝내기)가 선다. 카사텀은 셸을 앱 밖의
+  프로세스에 맡겨 앱을 꺼도 셸이 돌므로, 앱이 꺼졌어도 셸이 있으면 띠가 남아 「앱은 꺼졌고 셸 N개는 계속 실행 중」이라 한다.
+  아이콘 설명(마우스를 올리면 뜨는 글)과 Windows 알림 영역 메뉴 맨 윗줄에도 같은 수가 선다.
+- 셸 수는 `src/kasaterm.zig` 가 3초마다 그 프로세스에 묻는다. 맥은 유닉스 소켓 `~/.config/kasaterm/sessions/pty-holder.sock`,
+  Windows 는 파이프 `\\.\pipe\kasaterm-pty-holder-<세션 폴더 해시>` 에 `{"method":"list"}` 한 줄을 보내고 `alive` 를 센다.
+  2초 안에 답이 없으면 모름으로 둔다. 설정 열기는 카사텀의 `POST /settings/action`(`open-settings`)이다. 카사텀 쪽 약속은
+  그 레포 `docs/design.md` 「창 닫기와 트레이」에 있다.
+- 끝내기는 카사텀의 트레이 「종료」와 같은 길이다 — 맥은 분산 알림 `com.kasa.kasaterm.quit`, Windows 는 카사텀 숨은 창
+  `kasaterm-session-end` 에 등록 메시지 `kasaterm.quit`.
+- 맥 판의 … 메뉴에는 카사펫 켜기·보이기·크기·말소리가 있다. 카사텀 `tray/pet.rs` 와 같은 약속(번들 `com.kasa.kasapet`, 분산 알림
+  `com.kasa.kasapet.control` 의 `zoom`·`volume`, 그 설정을 읽어 체크)이다.
 
 ### 업데이트 형식
 

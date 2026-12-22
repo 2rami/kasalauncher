@@ -11,6 +11,7 @@ const channel = @import("channel.zig");
 const channels = @import("channels.zig");
 const manifest = @import("manifest.zig");
 const brand = @import("brand.zig");
+const kasaterm = @import("kasaterm.zig");
 const builtin = @import("builtin");
 
 /// `unknown` 은 최신 버전을 아직 한 번도 못 읽은 것, `failed` 는 설치가 실패한 것이다.
@@ -102,6 +103,9 @@ pub const Engine = struct {
     channels_ok: bool = true,
     stop: std.atomic.Value(bool) = .init(false),
     worker: ?Io.Future(void) = null,
+    pulse: ?Io.Future(void) = null,
+    /// 카사텀이 백그라운드에서 돌리는 셸 수. 음수는 쥐는 프로세스가 없음.
+    shells: std.atomic.Value(i64) = .init(-1),
     /// 받기·설치 중인 앱들. 받기는 앱마다 따로 돌고(한 앱이 수백 MB 라 차례로 받으면 「모두 업데이트」가 앱 수만큼 길었다),
     /// 바꿔 넣기만 `swap` 으로 하나씩 한다 — Windows MSI 는 둘이 동시에 못 돈다.
     jobs: Io.Group = .init,
@@ -158,11 +162,37 @@ pub const Engine = struct {
     /// 뒤 일꾼은 엔진의 Io 가 띄운 스레드에서 돈다.
     pub fn start(e: *Engine) !void {
         e.worker = try e.io.concurrent(run, .{e});
+        // 셸 수는 곁들이는 표시다 — 스레드를 못 얻으면 없이 간다.
+        e.pulse = e.io.concurrent(watchShells, .{e}) catch null;
+    }
+
+    fn watchShells(e: *Engine) void {
+        while (true) {
+            e.shells.store(if (kasaterm.shells(e.gpa, e.io, e.home)) |n| n else -1, .monotonic);
+            e.io.sleep(.fromSeconds(3), .awake) catch return;
+        }
+    }
+
+    /// 카사텀 설정 창. 답을 기다리지 않는다.
+    pub fn openKasatermSettings(e: *Engine) void {
+        e.jobs.concurrent(e.io, settingsTask, .{e}) catch {};
+    }
+
+    fn settingsTask(e: *Engine) void {
+        // 막 켠 카사텀은 창구를 열기까지 몇 초 걸린다.
+        for (0..20) |_| {
+            kasaterm.openSettings(e.gpa, e.io, e.home) catch {
+                e.io.sleep(.fromMilliseconds(500), .awake) catch return;
+                continue;
+            };
+            return;
+        }
     }
 
     pub fn destroy(e: *Engine) void {
         e.stop.store(true, .release);
         if (e.worker) |*w| w.await(e.io);
+        if (e.pulse) |*p| p.cancel(e.io);
         e.jobs.cancel(e.io);
         e.arena.deinit();
         e.gpa.destroy(e);
@@ -675,6 +705,10 @@ pub const Engine = struct {
             .apps = views.items,
             .fleet = FleetView{ .f = e.fleet },
             .restart = if (e.restart.len > 0) e.restart.get() else null,
+            .kasaterm_shells = blk: {
+                const n = e.shells.load(.monotonic);
+                break :blk if (n < 0) null else n;
+            },
         }, .{});
     }
 

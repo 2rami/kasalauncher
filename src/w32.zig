@@ -103,6 +103,7 @@ pub const TME_LEAVE = 0x00000002;
 pub const IDC_ARROW: usize = 32512;
 pub const IDC_HAND: usize = 32649;
 pub const MF_STRING = 0x0000;
+pub const MF_GRAYED = 0x0001;
 pub const MF_CHECKED = 0x0008;
 pub const MF_SEPARATOR = 0x0800;
 pub const TPM_RETURNCMD = 0x0100;
@@ -119,6 +120,12 @@ pub const SM_CXSMICON = 49;
 pub const DI_NORMAL = 3;
 pub const MONITOR_DEFAULTTONEAREST = 2;
 pub const SRCCOPY = 0x00CC0020;
+pub const GENERIC_READ = 0x80000000;
+pub const GENERIC_WRITE = 0x40000000;
+pub const OPEN_EXISTING = 3;
+pub const SECURITY_SQOS_PRESENT = 0x00100000;
+pub const SECURITY_IDENTIFICATION = 0x00010000;
+pub const INVALID_HANDLE_VALUE: HANDLE = @ptrFromInt(~@as(usize, 0));
 pub const ERROR_ALREADY_EXISTS = 183;
 pub const HKEY_CURRENT_USER: HKEY = @ptrFromInt(0x80000001);
 pub const RRF_RT_REG_DWORD = 0x00000010;
@@ -170,6 +177,12 @@ pub extern "kernel32" fn GetModuleHandleW(?[*:0]const u16) callconv(.winapi) ?HI
 pub extern "kernel32" fn CreateMutexW(?*anyopaque, i32, [*:0]const u16) callconv(.winapi) ?HANDLE;
 pub extern "kernel32" fn GetLastError() callconv(.winapi) u32;
 pub extern "kernel32" fn GetModuleFileNameW(?HINSTANCE, [*]u16, u32) callconv(.winapi) u32;
+
+pub extern "kernel32" fn CreateFileW([*:0]const u16, access: u32, share: u32, security: ?*anyopaque, disposition: u32, flags: u32, template: ?HANDLE) callconv(.winapi) HANDLE;
+pub extern "kernel32" fn ReadFile(HANDLE, [*]u8, u32, *u32, ?*anyopaque) callconv(.winapi) i32;
+pub extern "kernel32" fn WriteFile(HANDLE, [*]const u8, u32, *u32, ?*anyopaque) callconv(.winapi) i32;
+pub extern "kernel32" fn PeekNamedPipe(HANDLE, ?[*]u8, u32, ?*u32, ?*u32, ?*u32) callconv(.winapi) i32;
+pub extern "kernel32" fn CloseHandle(HANDLE) callconv(.winapi) i32;
 
 pub extern "gdi32" fn CreateCompatibleDC(?HDC) callconv(.winapi) ?HDC;
 pub extern "gdi32" fn CreateDIBSection(?HDC, *const BITMAPINFO, u32, *?*anyopaque, ?HANDLE, u32) callconv(.winapi) ?HBITMAP;

@@ -36,7 +36,13 @@ struct PanelView: View {
             VStack(spacing: 6) {
                 ForEach(state.apps) { item in
                     AppRow(item: item, install: { launcher.install(item) }, open: { launcher.open(item) },
-                           setChannel: { launcher.setChannel($0, for: item) })
+                           setChannel: { launcher.setChannel($0, for: item) }) {
+                        if item.id == "kasaterm", item.path != nil, neighbors.kasatermRunning || (state.kasaterm_shells ?? 0) > 0 {
+                            BackgroundStrip(kasaterm: item, shells: state.kasaterm_shells ?? 0, running: neighbors.kasatermRunning,
+                                            open: { launcher.open(item) }, settings: { launcher.openSettings(of: item) },
+                                            quit: neighbors.quitKasaterm)
+                        }
+                    }
                 }
                 if state.apps.isEmpty {
                     ForEach(0..<3, id: \.self) { _ in PlaceholderRow() }
@@ -48,8 +54,7 @@ struct PanelView: View {
                 .padding(.horizontal, 10)
                 .padding(.top, 14)
 
-            Footer(state: state, kasaterm: state.apps.first { $0.id == "kasaterm" && $0.path != nil },
-                   neighbors: neighbors, open: launcher.open, refresh: launcher.refresh, logout: launcher.logout, quit: onQuit)
+            Footer(state: state, neighbors: neighbors, refresh: launcher.refresh, logout: launcher.logout, quit: onQuit)
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 12)
@@ -133,14 +138,29 @@ private struct UpdateAllButton: View {
     }
 }
 
-private struct AppRow: View {
+private struct AppRow<Below: View>: View {
     let item: AppItem
     let install: () -> Void
     let open: () -> Void
     let setChannel: (AppItem.Channel) -> Void
+    @ViewBuilder let below: Below
     @State private var hover = false
 
     var body: some View {
+        VStack(spacing: 0) {
+            summary
+            below
+        }
+        .background(
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .fill(hover ? Theme.cardHover : Theme.card)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+        .onHover { hover = $0 }
+        .onTapGesture(count: 2) { if item.installed != nil { open() } }
+    }
+
+    private var summary: some View {
         HStack(spacing: 12) {
             AppGlyph(item: item, size: 40)
                 .contentShape(Rectangle())
@@ -192,13 +212,6 @@ private struct AppRow: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .fill(hover ? Theme.cardHover : Theme.card)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
-        .onHover { hover = $0 }
-        .onTapGesture(count: 2) { if item.installed != nil { open() } }
     }
 
     @ViewBuilder private var detail: some View {
@@ -258,6 +271,59 @@ private struct AppRow: View {
         case .installing: return T("installing")
         default: return ""
         }
+    }
+}
+
+/// 카사텀 줄 아래의 백그라운드 상태 — 카사텀을 꺼도 셸은 계속 돈다. 런처가 도는 동안 카사텀이 내린 메뉴 막대 아이콘의
+/// 일(상태·열기·설정·끝내기)을 여기서 한다.
+private struct BackgroundStrip: View {
+    let kasaterm: AppItem
+    let shells: Int
+    let running: Bool
+    let open: () -> Void
+    let settings: () -> Void
+    let quit: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 62).padding(.trailing, 10)
+            HStack(spacing: 7) {
+                Circle().fill(Theme.good).frame(width: 7, height: 7)
+                Text(status)
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Theme.text)
+                    .contentTransition(.numericText())
+                Spacer(minLength: 8)
+                Menu {
+                    Button(T("open_app", kasaterm.name), action: open)
+                    Button(T("settings"), action: settings)
+                    if running {
+                        Divider()
+                        Button(T("quit_app", kasaterm.name), action: quit)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.subtext)
+                        .frame(width: 24, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel(kasaterm.name)
+            }
+            .padding(.leading, 62)
+            .padding(.trailing, 8)
+            .padding(.vertical, 5)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var status: String {
+        guard shells > 0 else { return T("app_running") }
+        return T(running ? "shells_running" : "shells_outlive", "\(shells)")
     }
 }
 
@@ -694,10 +760,7 @@ private struct Notice: View {
 
 private struct Footer: View {
     let state: LauncherState
-    /// 카사텀이 깔려 있으면 그 줄 — 런처가 도는 동안 카사텀 메뉴 막대 아이콘이 하던 일을 여기서 한다.
-    let kasaterm: AppItem?
     let neighbors: Neighbors
-    let open: (AppItem) -> Void
     let refresh: () -> Void
     let logout: () -> Void
     let quit: () -> Void
@@ -710,13 +773,6 @@ private struct Footer: View {
                 .foregroundStyle(Theme.subtext)
             Spacer()
             Menu {
-                if let kasaterm {
-                    Button(T("open_app", kasaterm.name)) { open(kasaterm) }
-                    if neighbors.kasatermRunning {
-                        Button(T("quit_app", kasaterm.name), action: neighbors.quitKasaterm)
-                    }
-                    Divider()
-                }
                 if neighbors.petInstalled {
                     Button(T(neighbors.petRunning ? "pet_quit" : "pet_start"), action: neighbors.togglePet)
                     Toggle(T("pet_show"), isOn: Binding(get: { neighbors.petRunning && !neighbors.petHidden },

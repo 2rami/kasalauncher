@@ -104,6 +104,12 @@ const StateView = struct {
     @"error": []const u8,
     apps: []AppView,
     fleet: ?FleetView = null,
+    /// 카사텀을 꺼도 도는 셸 수. 셸을 쥐는 프로세스가 없으면 null.
+    kasaterm_shells: ?u32 = null,
+
+    fn shells(s: StateView) u32 {
+        return s.kasaterm_shells orelse 0;
+    }
 
     /// 연결된 다른 기기에서 기다리는 업데이트 수.
     fn remoteUpdates(s: StateView) usize {
@@ -199,7 +205,7 @@ const Palette = struct {
     }
 };
 
-const Action = union(enum) { refresh, update_all, everywhere, install: usize, channel: usize, row: usize, menu, device_install: usize, login_google, login_github, cancel_login, open_terms, open_privacy };
+const Action = union(enum) { refresh, update_all, everywhere, install: usize, channel: usize, row: usize, menu, kasaterm_menu, device_install: usize, login_google, login_github, cancel_login, open_terms, open_privacy };
 const Hit = struct { rect: w.RectF, action: Action };
 
 const Ui = struct {
@@ -234,6 +240,7 @@ const Ui = struct {
     tray_added: bool = false,
     tray_v4: bool = false,
     tray_badge: ?bool = null,
+    tray_shells: u32 = 0,
     tray_icon: ?w.HICON = null,
     icons: std.StringHashMapUnmanaged(?w.HICON) = .empty,
     hidden_at_ms: i64 = 0,
@@ -260,7 +267,9 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
 
-    const mutex = w.CreateMutexW(null, 0, L("Local\\KasaLauncher"));
+    // 설정 자리를 따로 준 시험 실행은 사람의 런처와 나란히 뜬다.
+    const isolated = init.environ_map.get("KASALAUNCHER_CONFIG_DIR") != null;
+    const mutex = if (isolated) null else w.CreateMutexW(null, 0, L("Local\\KasaLauncher"));
     if (mutex != null and w.GetLastError() == w.ERROR_ALREADY_EXISTS) {
         if (w.FindWindowW(class_name, null)) |other| _ = w.PostMessageW(other, show_msg, 0, 0);
         return;
@@ -478,6 +487,7 @@ fn act(a: Action) void {
         .channel => |i| selectChannel(i),
         .row => {},
         .menu => panelMenu(),
+        .kasaterm_menu => kasatermMenu(),
     }
     poll();
 }
@@ -512,6 +522,7 @@ fn layoutHeight(st: ?StateView) f32 {
         if (v.@"error".len > 0) y += 30 + 8;
         const rows: f32 = @floatFromInt(if (v.apps.len == 0) 3 else v.apps.len);
         y += rows * 58 + (rows - 1) * 6;
+        if (backgroundIndex() != null) y += strip_h;
         y += devicesHeight(v.fleet);
     } else y += 3 * 58 + 2 * 6;
     return y + 10 + 22 + 12;
@@ -614,14 +625,14 @@ fn setStartAtLogin(on: bool) void {
     _ = w.RegSetKeyValueW(w.HKEY_CURRENT_USER, run_key, L("KasaLauncher"), w.REG_SZ, &quoted, @intCast((n + 3) * 2));
 }
 
-const MenuEntry = struct { id: usize, text: ?[*:0]const u16, checked: bool = false };
+const MenuEntry = struct { id: usize, text: ?[*:0]const u16, checked: bool = false, dim: bool = false };
 
 fn popupMenu(items: []const MenuEntry) usize {
     const menu = w.CreatePopupMenu() orelse return 0;
     defer _ = w.DestroyMenu(menu);
     for (items) |it| {
         if (it.text) |t| {
-            _ = w.AppendMenuW(menu, w.MF_STRING | (if (it.checked) @as(u32, w.MF_CHECKED) else 0), it.id, t);
+            _ = w.AppendMenuW(menu, w.MF_STRING | (if (it.checked) @as(u32, w.MF_CHECKED) else 0) | (if (it.dim) @as(u32, w.MF_GRAYED) else 0), it.id, t);
         } else _ = w.AppendMenuW(menu, w.MF_SEPARATOR, 0, null);
     }
     var p: w.POINT = .{};
@@ -641,36 +652,72 @@ fn runMenuChoice(choice: usize) void {
         5 => ui.fleet.logout(),
         6 => if (kasatermIndex()) |i| openApp(i),
         7 => quitKasaterm(),
+        10 => if (kasatermIndex()) |i| {
+            openApp(i);
+            ui.eng.openKasatermSettings();
+        },
         8 => act(.open_terms),
         9 => act(.open_privacy),
         else => {},
     }
 }
 
-/// 알림 영역 아이콘의 오른쪽 메뉴(`from_tray`)와 판의 … 메뉴. 카사텀이 깔려 있으면 맨 위에 카사텀 열기·끝내기가 온다 —
-/// 런처가 도는 동안 카사텀은 제 알림 영역 아이콘을 내리고 그 메뉴 일을 여기 맡긴다(카사텀 `tray.rs`).
-fn launcherMenu(from_tray: bool) void {
-    var items: [14]MenuEntry = undefined;
-    var n: usize = 0;
-    var open_buf: [96]u16 = undefined;
-    var quit_buf: [96]u16 = undefined;
-    if (from_tray) {
-        items[n] = .{ .id = 4, .text = ui.menu_open_text };
-        n += 1;
-    }
-    if (kasatermIndex()) |i| {
-        const name = ui.state().?.apps[i].name;
+/// 카사텀 묶음 — 열기·설정·끝내기. 알림 영역 메뉴에서는 맨 위에 백그라운드 상태 줄이 온다.
+const KasatermItems = struct {
+    status: [160]u16 = undefined,
+    open: [96]u16 = undefined,
+    settings: [48]u16 = undefined,
+    quit: [96]u16 = undefined,
+
+    fn fill(k: *KasatermItems, items: []MenuEntry, with_status: bool) usize {
+        const i = kasatermIndex() orelse return 0;
+        const st = ui.state().?;
+        const name = st.apps[i].name;
         var label: [160]u8 = undefined;
-        if (wideZ(&open_buf, ui.look.f(&label, "open_app", &.{name}))) |t| {
+        var n: usize = 0;
+        if (with_status and backgroundIndex() != null) if (wideZ(&k.status, backgroundText(st, &label))) |t| {
+            items[n] = .{ .id = 0, .text = t, .dim = true };
+            n += 1;
+        };
+        if (wideZ(&k.open, ui.look.f(&label, "open_app", &.{name}))) |t| {
             items[n] = .{ .id = 6, .text = t };
             n += 1;
         }
-        if (kasatermRunning()) if (wideZ(&quit_buf, ui.look.f(&label, "quit_app", &.{name}))) |t| {
+        if (wideZ(&k.settings, ui.look.t("settings"))) |t| {
+            items[n] = .{ .id = 10, .text = t };
+            n += 1;
+        }
+        if (kasatermRunning()) if (wideZ(&k.quit, ui.look.f(&label, "quit_app", &.{name}))) |t| {
             items[n] = .{ .id = 7, .text = t };
             n += 1;
         };
-        items[n] = .{ .id = 0, .text = null };
-        n += 1;
+        return n;
+    }
+};
+
+fn kasatermMenu() void {
+    var items: [4]MenuEntry = undefined;
+    var texts: KasatermItems = .{};
+    const n = texts.fill(&items, false);
+    runMenuChoice(popupMenu(items[0..n]));
+}
+
+/// 알림 영역 아이콘의 오른쪽 메뉴(`from_tray`)와 판의 … 메뉴. 알림 영역 메뉴에는 카사텀 묶음이 온다 — 런처가 도는 동안
+/// 카사텀은 제 알림 영역 아이콘을 내리고 그 메뉴 일을 여기 맡긴다(카사텀 `tray.rs`). 판에서는 카사텀 줄이 그 일을 한다.
+fn launcherMenu(from_tray: bool) void {
+    var items: [16]MenuEntry = undefined;
+    var n: usize = 0;
+    var texts: KasatermItems = .{};
+    if (from_tray) {
+        items[n] = .{ .id = 4, .text = ui.menu_open_text };
+        items[n + 1] = .{ .id = 0, .text = null };
+        n += 2;
+        const added = texts.fill(items[n..], true);
+        n += added;
+        if (added > 0) {
+            items[n] = .{ .id = 0, .text = null };
+            n += 1;
+        }
     }
     items[n] = .{ .id = 1, .text = ui.menu_check_text };
     items[n + 1] = .{ .id = 2, .text = ui.menu_login_text, .checked = startsAtLogin() };
@@ -713,6 +760,19 @@ fn kasatermIndex() ?usize {
     return null;
 }
 
+/// 백그라운드 띠를 달 카사텀 줄 — 앱이 돌거나, 꺼졌어도 셸이 돌 때.
+fn backgroundIndex() ?usize {
+    const i = kasatermIndex() orelse return null;
+    return if (ui.state().?.shells() > 0 or kasatermRunning()) i else null;
+}
+
+fn backgroundText(st: StateView, buf: []u8) []const u8 {
+    var count_buf: [16]u8 = undefined;
+    const count = std.fmt.bufPrint(&count_buf, "{d}", .{st.shells()}) catch "";
+    if (st.shells() == 0) return ui.look.t("app_running");
+    return ui.look.f(buf, if (kasatermRunning()) "shells_running" else "shells_outlive", &.{count});
+}
+
 /// 카사텀의 숨은 창 — 세션 끝과 런처의 끝내기를 받는다(카사텀 `session_end.rs`).
 const kasaterm_window = L("kasaterm-session-end");
 
@@ -753,17 +813,29 @@ fn removeTray() void {
 
 fn refreshTray() void {
     if (!ui.tray_added) return;
-    const n = if (ui.state()) |st| st.updates() else 0;
+    const st = ui.state();
+    const n = if (st) |v| v.updates() else 0;
+    const shells = if (st) |v| v.shells() else 0;
     const badge = n > 0;
-    if (ui.tray_badge != null and ui.tray_badge.? == badge) return;
-    var nid: w.NOTIFYICONDATAW = .{ .hWnd = ui.hwnd, .uFlags = w.NIF_ICON | w.NIF_TIP | w.NIF_SHOWTIP };
-    nid.hIcon = trayIcon(badge);
+    const badge_same = ui.tray_badge != null and ui.tray_badge.? == badge;
+    if (badge_same and ui.tray_shells == shells) return;
+    var nid: w.NOTIFYICONDATAW = .{ .hWnd = ui.hwnd, .uFlags = w.NIF_TIP | w.NIF_SHOWTIP };
+    if (!badge_same) {
+        nid.uFlags |= w.NIF_ICON;
+        nid.hIcon = trayIcon(badge);
+    }
     var tip: [64]u8 = undefined;
+    var shells_tip: [64]u8 = undefined;
+    var both: [130]u8 = undefined;
     var count_buf: [16]u8 = undefined;
     const count = std.fmt.bufPrint(&count_buf, "{d}", .{n}) catch "";
-    setTip(&nid, if (badge) ui.look.f(&tip, "tooltip_updates", &.{ ui.look.t("name"), count }) else ui.look.t("name"));
+    const first = if (badge) ui.look.f(&tip, "tooltip_updates", &.{ ui.look.t("name"), count }) else ui.look.t("name");
+    var shells_buf: [16]u8 = undefined;
+    const second = if (shells > 0) if (kasatermIndex()) |i| ui.look.f(&shells_tip, "tooltip_shells", &.{ st.?.apps[i].name, std.fmt.bufPrint(&shells_buf, "{d}", .{shells}) catch "" }) else "" else "";
+    setTip(&nid, if (second.len > 0) std.fmt.bufPrint(&both, "{s}\n{s}", .{ first, second }) catch first else first);
     _ = w.Shell_NotifyIconW(w.NIM_MODIFY, &nid);
     ui.tray_badge = badge;
+    ui.tray_shells = shells;
 }
 
 fn setTip(nid: *w.NOTIFYICONDATAW, tip: []const u8) void {
@@ -927,10 +999,16 @@ fn drawPanel(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, width_px: f32) void {
                 y += ui.s(58 + 6);
             }
         }
+        const background = backgroundIndex();
         for (v.apps, 0..) |a, i| {
             const r: w.RectF = .{ .x = ui.s(10), .y = y, .w = W - ui.s(20), .h = ui.s(58) };
-            drawRow(g, hdc, f, a, i, r);
+            const strip = background == i;
+            drawRow(g, hdc, f, a, i, r, if (strip) ui.s(strip_h) else 0);
             y += ui.s(58 + 6);
+            if (strip) {
+                drawStrip(g, f, v, .{ .x = r.x, .y = r.y + r.h, .w = r.w, .h = ui.s(strip_h) });
+                y += ui.s(strip_h);
+            }
         }
         y -= ui.s(6);
         if (v.fleet) |fv| y = drawDevices(g, f, fv, y, W);
@@ -955,11 +1033,32 @@ fn drawPanel(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, width_px: f32) void {
     addHit(menu, .menu);
 }
 
-fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.RectF) void {
+const strip_h = 28;
+
+/// 카사텀 줄 아래의 백그라운드 상태 — 카사텀을 꺼도 셸은 계속 돈다. 카사텀이 내린 알림 영역 아이콘의 일을 여기서 한다.
+fn drawStrip(g: *w.GpGraphics, f: Fonts, st: StateView, r: w.RectF) void {
     const p = ui.pal();
-    const hovered = isHover(.{ .row = i }) or isHover(.{ .install = i }) or isHover(.{ .channel = i });
-    fillRound(g, r, ui.s(10), if (hovered) p.card_hover else p.card);
-    addHit(r, .{ .row = i });
+    const x = r.x + ui.s(62);
+    line(g, &.{ .{ .x = x, .y = r.y }, .{ .x = r.x + r.w - ui.s(10), .y = r.y } }, ui.s(1), p.hairline);
+    fillEllipse(g, .{ .x = x, .y = r.y + (r.h - ui.s(7)) / 2, .w = ui.s(7), .h = ui.s(7) }, p.good);
+    var buf: [160]u8 = undefined;
+    text(g, backgroundText(st, &buf), f.small, p.text, .{ .x = x + ui.s(14), .y = r.y, .w = r.w - ui.s(62 + 14 + 40), .h = r.h }, .near_middle);
+    const menu: w.RectF = .{ .x = r.x + r.w - ui.s(10 + 24), .y = r.y + ui.s(4), .w = ui.s(24), .h = ui.s(20) };
+    if (isHover(.kasaterm_menu)) fillRound(g, menu, ui.s(6), p.hairline);
+    for (0..3) |k| {
+        const dx: f32 = @floatFromInt(k);
+        fillEllipse(g, .{ .x = menu.x + ui.s(6 + dx * 5), .y = menu.y + ui.s(8.5), .w = ui.s(3), .h = ui.s(3) }, p.sub);
+    }
+    addHit(menu, .kasaterm_menu);
+}
+
+/// `below` 는 카드가 품는 아래 띠의 높이.
+fn drawRow(g: *w.GpGraphics, hdc: w.HDC, f: Fonts, a: AppView, i: usize, r: w.RectF, below: f32) void {
+    const p = ui.pal();
+    const hovered = isHover(.{ .row = i }) or isHover(.{ .install = i }) or isHover(.{ .channel = i }) or (below > 0 and isHover(.kasaterm_menu));
+    const card: w.RectF = .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h + below };
+    fillRound(g, card, ui.s(10), if (hovered) p.card_hover else p.card);
+    addHit(card, .{ .row = i });
 
     const icon: w.RectF = .{ .x = r.x + ui.s(10), .y = r.y + ui.s(9), .w = ui.s(40), .h = ui.s(40) };
     // 실어 온 아이콘이 먼저다 — 깔린 실행 파일의 아이콘은 버전마다 달라(옛 MSI 의 우산·모니터) 맥 버전과 얼굴이 어긋났다.

@@ -79,8 +79,10 @@ struct LauncherState: Decodable, Equatable {
     let fleet: FleetState?
     /// 엔진이 런처 번들을 새 버전으로 바꿔 넣었으면 그 `.app`.
     let restart: String?
+    /// 카사텀을 꺼도 도는 셸 수. 셸을 쥐는 프로세스가 없으면 nil.
+    let kasaterm_shells: Int?
 
-    static let empty = LauncherState(os: "macos", checking: true, checked_at_ms: 0, error: "", apps: [], fleet: nil, restart: nil)
+    static let empty = LauncherState(os: "macos", checking: true, checked_at_ms: 0, error: "", apps: [], fleet: nil, restart: nil, kasaterm_shells: nil)
 
     var updates: [AppItem] { apps.filter { $0.status == .update_available } }
     var busy: Bool { checking || apps.contains { $0.busy } }
@@ -187,6 +189,13 @@ final class Launcher {
     func open(_ item: AppItem) {
         guard let path = item.path else { return }
         NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: .init())
+    }
+
+    /// 카사텀을 앞으로 올리고 설정 창을 연다. 꺼져 있었으면 켜질 때까지 엔진이 다시 부탁한다.
+    func openSettings(of kasaterm: AppItem) {
+        guard let engine else { return }
+        open(kasaterm)
+        kl_kasaterm_settings(engine)
     }
 
     private func poll() {

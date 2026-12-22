@@ -119,6 +119,11 @@ export fn kl_install_everywhere(h: *Handle) c_int {
     return @intCast(h.fleet.requestEverywhere());
 }
 
+/// 도는(또는 막 켠) 카사텀의 설정 창을 연다.
+export fn kl_kasaterm_settings(h: *Handle) void {
+    h.eng.openKasatermSettings();
+}
+
 /// 돌려준 문자열은 `kl_free` 로 놓는다.
 export fn kl_state_json(h: *Handle) ?[*:0]u8 {
     const json = h.eng.stateJson(gpa) catch return null;
