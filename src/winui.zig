@@ -104,11 +104,11 @@ const StateView = struct {
     @"error": []const u8,
     apps: []AppView,
     fleet: ?FleetView = null,
-    /// 카사텀을 꺼도 도는 셸 수. 셸을 쥐는 프로세스가 없으면 null.
-    kasaterm_shells: ?u32 = null,
+    /// 카사텀을 꺼도 도는 셸들. 셸을 쥐는 프로세스가 없으면 null.
+    kasaterm_shells: ?[]const []const u8 = null,
 
-    fn shells(s: StateView) u32 {
-        return s.kasaterm_shells orelse 0;
+    fn shells(s: StateView) usize {
+        return if (s.kasaterm_shells) |ids| ids.len else 0;
     }
 
     /// 연결된 다른 기기에서 기다리는 업데이트 수.
@@ -240,7 +240,7 @@ const Ui = struct {
     tray_added: bool = false,
     tray_v4: bool = false,
     tray_badge: ?bool = null,
-    tray_shells: u32 = 0,
+    tray_shells: usize = 0,
     tray_icon: ?w.HICON = null,
     icons: std.StringHashMapUnmanaged(?w.HICON) = .empty,
     hidden_at_ms: i64 = 0,

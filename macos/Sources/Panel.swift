@@ -1,10 +1,7 @@
 import SwiftUI
-import ServiceManagement
 
 struct PanelView: View {
     let launcher: Launcher
-    let neighbors: Neighbors
-    var onQuit: () -> Void = { NSApp.terminate(nil) }
 
     var body: some View {
         let state = launcher.state
@@ -36,13 +33,7 @@ struct PanelView: View {
             VStack(spacing: 6) {
                 ForEach(state.apps) { item in
                     AppRow(item: item, install: { launcher.install(item) }, open: { launcher.open(item) },
-                           setChannel: { launcher.setChannel($0, for: item) }) {
-                        if item.id == "kasaterm", item.path != nil, neighbors.kasatermRunning || (state.kasaterm_shells ?? 0) > 0 {
-                            BackgroundStrip(kasaterm: item, shells: state.kasaterm_shells ?? 0, running: neighbors.kasatermRunning,
-                                            open: { launcher.open(item) }, settings: { launcher.openSettings(of: item) },
-                                            quit: neighbors.quitKasaterm)
-                        }
-                    }
+                           setChannel: { launcher.setChannel($0, for: item) })
                 }
                 if state.apps.isEmpty {
                     ForEach(0..<3, id: \.self) { _ in PlaceholderRow() }
@@ -54,7 +45,7 @@ struct PanelView: View {
                 .padding(.horizontal, 10)
                 .padding(.top, 14)
 
-            Footer(state: state, neighbors: neighbors, refresh: launcher.refresh, logout: launcher.logout, quit: onQuit)
+            Footer(state: state)
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 12)
@@ -138,29 +129,14 @@ private struct UpdateAllButton: View {
     }
 }
 
-private struct AppRow<Below: View>: View {
+private struct AppRow: View {
     let item: AppItem
     let install: () -> Void
     let open: () -> Void
     let setChannel: (AppItem.Channel) -> Void
-    @ViewBuilder let below: Below
     @State private var hover = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            summary
-            below
-        }
-        .background(
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .fill(hover ? Theme.cardHover : Theme.card)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
-        .onHover { hover = $0 }
-        .onTapGesture(count: 2) { if item.installed != nil { open() } }
-    }
-
-    private var summary: some View {
         HStack(spacing: 12) {
             AppGlyph(item: item, size: 40)
                 .contentShape(Rectangle())
@@ -212,6 +188,13 @@ private struct AppRow<Below: View>: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .fill(hover ? Theme.cardHover : Theme.card)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+        .onHover { hover = $0 }
+        .onTapGesture(count: 2) { if item.installed != nil { open() } }
     }
 
     @ViewBuilder private var detail: some View {
@@ -271,59 +254,6 @@ private struct AppRow<Below: View>: View {
         case .installing: return T("installing")
         default: return ""
         }
-    }
-}
-
-/// 카사텀 줄 아래의 백그라운드 상태 — 카사텀을 꺼도 셸은 계속 돈다. 런처가 도는 동안 카사텀이 내린 메뉴 막대 아이콘의
-/// 일(상태·열기·설정·끝내기)을 여기서 한다.
-private struct BackgroundStrip: View {
-    let kasaterm: AppItem
-    let shells: Int
-    let running: Bool
-    let open: () -> Void
-    let settings: () -> Void
-    let quit: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 62).padding(.trailing, 10)
-            HStack(spacing: 7) {
-                Circle().fill(Theme.good).frame(width: 7, height: 7)
-                Text(status)
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Theme.text)
-                    .contentTransition(.numericText())
-                Spacer(minLength: 8)
-                Menu {
-                    Button(T("open_app", kasaterm.name), action: open)
-                    Button(T("settings"), action: settings)
-                    if running {
-                        Divider()
-                        Button(T("quit_app", kasaterm.name), action: quit)
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.subtext)
-                        .frame(width: 24, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel(kasaterm.name)
-            }
-            .padding(.leading, 62)
-            .padding(.trailing, 8)
-            .padding(.vertical, 5)
-        }
-        .contentShape(Rectangle())
-    }
-
-    private var status: String {
-        guard shells > 0 else { return T("app_running") }
-        return T(running ? "shells_running" : "shells_outlive", "\(shells)")
     }
 }
 
@@ -760,58 +690,12 @@ private struct Notice: View {
 
 private struct Footer: View {
     let state: LauncherState
-    let neighbors: Neighbors
-    let refresh: () -> Void
-    let logout: () -> Void
-    let quit: () -> Void
-    @State private var atLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(checkedText)
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.subtext)
-            Spacer()
-            Menu {
-                if neighbors.petInstalled {
-                    Button(T(neighbors.petRunning ? "pet_quit" : "pet_start"), action: neighbors.togglePet)
-                    Toggle(T("pet_show"), isOn: Binding(get: { neighbors.petRunning && !neighbors.petHidden },
-                                                        set: { _ in neighbors.togglePetShown() }))
-                        .disabled(!neighbors.petRunning)
-                    Picker(T("pet_size"), selection: Binding(get: { neighbors.petSize }, set: neighbors.setPetSize)) {
-                        ForEach(Neighbors.sizes.indices, id: \.self) { Text(T(Neighbors.sizes[$0].key)).tag($0) }
-                    }
-                    .disabled(!neighbors.petRunning)
-                    Picker(T("pet_voice"), selection: Binding(get: { neighbors.petVoice }, set: neighbors.setPetVoice)) {
-                        ForEach(Neighbors.voices.indices, id: \.self) { Text(T(Neighbors.voices[$0].key)).tag($0) }
-                    }
-                    .disabled(!neighbors.petRunning)
-                    Divider()
-                }
-                Button(T("check_again"), action: refresh)
-                Toggle(T("open_at_login"), isOn: Binding(get: { atLogin }, set: setLogin))
-                Divider()
-                ForEach(LegalDocument.allCases, id: \.self) { document in
-                    Button(document.title) { NSWorkspace.shared.open(document.url) }
-                }
-                if let fleet = state.fleet, fleet.signedIn {
-                    Divider()
-                    Button(T("sign_out_of_named", Brand.shared.account, fleet.name), action: logout)
-                }
-                Divider()
-                Button(T("quit_app", Brand.shared.name), action: quit)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.subtext)
-                    .frame(width: 26, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-        }
+        Text(checkedText)
+            .font(.system(size: 11))
+            .foregroundStyle(Theme.subtext)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var checkedText: String {
@@ -823,13 +707,6 @@ private struct Footer: View {
         f.locale = Locale(identifier: Brand.lang == "ko" ? "ko_KR" : "en_US")
         f.unitsStyle = .short
         return T("checked_ago", f.localizedString(for: date, relativeTo: Date()))
-    }
-
-    private func setLogin(_ on: Bool) {
-        do {
-            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-        } catch {}
-        atLogin = SMAppService.mainApp.status == .enabled
     }
 }
 

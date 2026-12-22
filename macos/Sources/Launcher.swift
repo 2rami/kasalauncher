@@ -79,8 +79,8 @@ struct LauncherState: Decodable, Equatable {
     let fleet: FleetState?
     /// 엔진이 런처 번들을 새 버전으로 바꿔 넣었으면 그 `.app`.
     let restart: String?
-    /// 카사텀을 꺼도 도는 셸 수. 셸을 쥐는 프로세스가 없으면 nil.
-    let kasaterm_shells: Int?
+    /// 카사텀을 꺼도 도는 셸들(`held-…`). 셸을 쥐는 프로세스가 없으면 nil.
+    let kasaterm_shells: [String]?
 
     static let empty = LauncherState(os: "macos", checking: true, checked_at_ms: 0, error: "", apps: [], fleet: nil, restart: nil, kasaterm_shells: nil)
 

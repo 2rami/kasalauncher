@@ -12,20 +12,17 @@ const question = "{\"id\":1,\"method\":\"list\",\"params\":{}}\n";
 const max_reply = 4 * 1024 * 1024;
 const within_ms = 2_000;
 
-/// 앱을 꺼도 도는 셸 수. 쥐는 프로세스가 없거나 답이 없으면 null.
-pub fn shells(gpa: std.mem.Allocator, io: Io, home: []const u8) ?u32 {
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    const reply = ask(arena.allocator(), io, home) catch return null;
-    return countAlive(arena.allocator(), reply);
+/// 앱을 꺼도 도는 셸들의 이름(`held-…`, 카사텀 `session.json` 의 `held` 와 같다). 쥐는 프로세스가 없거나 답이 없으면 null.
+pub fn shells(arena: std.mem.Allocator, io: Io, home: []const u8) ?[]const []const u8 {
+    return alive(arena, ask(arena, io, home) catch return null);
 }
 
-fn countAlive(arena: std.mem.Allocator, reply: []const u8) ?u32 {
-    const Reply = struct { result: []const struct { alive: bool = true } };
+fn alive(arena: std.mem.Allocator, reply: []const u8) ?[]const []const u8 {
+    const Reply = struct { result: []const struct { id: []const u8, alive: bool = true } };
     const parsed = std.json.parseFromSliceLeaky(Reply, arena, reply, .{ .ignore_unknown_fields = true }) catch return null;
-    var n: u32 = 0;
-    for (parsed.result) |row| n += @intFromBool(row.alive);
-    return n;
+    var ids: std.ArrayList([]const u8) = .empty;
+    for (parsed.result) |row| if (row.alive) ids.append(arena, arena.dupe(u8, row.id) catch return null) catch return null;
+    return ids.items;
 }
 
 fn ask(arena: std.mem.Allocator, io: Io, home: []const u8) ![]const u8 {
@@ -122,16 +119,18 @@ pub fn openSettings(gpa: std.mem.Allocator, io: Io, home: []const u8) !void {
     if (reply.status != .ok) return error.Refused;
 }
 
-test "도는 셸만 센다" {
+test "도는 셸만 고른다" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try std.testing.expectEqual(2, countAlive(a,
+    const ids = alive(a,
         \\{"id":1,"result":[{"id":"a","alive":true,"size":[80,24]},{"id":"b","alive":false},{"id":"c","alive":true}]}
-    ));
-    try std.testing.expectEqual(0, countAlive(a, "{\"id\":1,\"result\":[]}"));
-    try std.testing.expectEqual(null, countAlive(a, "{\"id\":1,\"error\":\"unknown method\"}"));
-    try std.testing.expectEqual(null, countAlive(a, ""));
+    ).?;
+    try std.testing.expectEqual(2, ids.len);
+    try std.testing.expectEqualStrings("c", ids[1]);
+    try std.testing.expectEqual(0, alive(a, "{\"id\":1,\"result\":[]}").?.len);
+    try std.testing.expect(alive(a, "{\"id\":1,\"error\":\"unknown method\"}") == null);
+    try std.testing.expect(alive(a, "") == null);
 }
 
 test "파이프 이름은 카사텀과 같은 규칙이다" {
@@ -140,5 +139,7 @@ test "파이프 이름은 카사텀과 같은 규칙이다" {
 }
 
 test "쥐는 프로세스가 없으면 모름이다" {
-    try std.testing.expectEqual(null, shells(std.testing.allocator, std.testing.io, "/nonexistent"));
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expect(shells(arena.allocator(), std.testing.io, "/nonexistent") == null);
 }

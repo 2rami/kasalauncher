@@ -104,8 +104,9 @@ pub const Engine = struct {
     stop: std.atomic.Value(bool) = .init(false),
     worker: ?Io.Future(void) = null,
     pulse: ?Io.Future(void) = null,
-    /// 카사텀이 백그라운드에서 돌리는 셸 수. 음수는 쥐는 프로세스가 없음.
-    shells: std.atomic.Value(i64) = .init(-1),
+    /// 카사텀이 백그라운드에서 돌리는 셸들. null 은 쥐는 프로세스가 없음. `shells_arena` 가 이름을 쥔다.
+    shells: ?[]const []const u8 = null,
+    shells_arena: std.heap.ArenaAllocator,
     /// 받기·설치 중인 앱들. 받기는 앱마다 따로 돌고(한 앱이 수백 MB 라 차례로 받으면 「모두 업데이트」가 앱 수만큼 길었다),
     /// 바꿔 넣기만 `swap` 으로 하나씩 한다 — Windows MSI 는 둘이 동시에 못 돈다.
     jobs: Io.Group = .init,
@@ -124,6 +125,7 @@ pub const Engine = struct {
             .gpa = gpa,
             .io = io,
             .arena = .init(gpa),
+            .shells_arena = .init(gpa),
             .cat = undefined,
             .look = undefined,
             .apps = &.{},
@@ -168,7 +170,15 @@ pub const Engine = struct {
 
     fn watchShells(e: *Engine) void {
         while (true) {
-            e.shells.store(if (kasaterm.shells(e.gpa, e.io, e.home)) |n| n else -1, .monotonic);
+            var arena: std.heap.ArenaAllocator = .init(e.gpa);
+            const now = kasaterm.shells(arena.allocator(), e.io, e.home);
+            {
+                e.mutex.lockUncancelable(e.io);
+                defer e.mutex.unlock(e.io);
+                std.mem.swap(std.heap.ArenaAllocator, &arena, &e.shells_arena);
+                e.shells = now;
+            }
+            arena.deinit();
             e.io.sleep(.fromSeconds(3), .awake) catch return;
         }
     }
@@ -194,6 +204,7 @@ pub const Engine = struct {
         if (e.worker) |*w| w.await(e.io);
         if (e.pulse) |*p| p.cancel(e.io);
         e.jobs.cancel(e.io);
+        e.shells_arena.deinit();
         e.arena.deinit();
         e.gpa.destroy(e);
     }
@@ -705,10 +716,7 @@ pub const Engine = struct {
             .apps = views.items,
             .fleet = FleetView{ .f = e.fleet },
             .restart = if (e.restart.len > 0) e.restart.get() else null,
-            .kasaterm_shells = blk: {
-                const n = e.shells.load(.monotonic);
-                break :blk if (n < 0) null else n;
-            },
+            .kasaterm_shells = e.shells,
         }, .{});
     }
 
