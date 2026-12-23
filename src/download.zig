@@ -34,6 +34,7 @@ pub fn fetchVerified(gpa: std.mem.Allocator, io: Io, url: []const u8, dest: []co
             .keep_alive = false,
         });
         defer req.deinit();
+        try req.sendBodiless();
         var response = try req.receiveHead(if (signed_feed) &.{} else &redirect_buf);
         if (signed_feed and response.head.status.class() == .redirect) {
             const location = response.head.location orelse return error.BadStatus;
@@ -147,4 +148,62 @@ test "cached asset must match the signed size and SHA-256 and pass the asset sig
     check.size = body.len;
     check.signature = try (try pair.sign("different bytes", null)).verifier(pair.public_key);
     try std.testing.expect(!verifyCached(io, dest, check));
+}
+
+/// 한 번 다른 주소로 넘긴 뒤 파일을 주는 서버 — GitHub 릴리스와 같은 모양이다.
+const TestHost = struct {
+    server: Io.net.Server,
+    body: []const u8,
+
+    fn serve(host: *TestHost, io: Io) void {
+        for (0..2) |_| {
+            var stream = host.server.accept(io) catch return;
+            defer stream.close(io);
+            var in: [4096]u8 = undefined;
+            var out: [4096]u8 = undefined;
+            var reader = stream.reader(io, &in);
+            var writer = stream.writer(io, &out);
+            var http = std.http.Server.init(&reader.interface, &writer.interface);
+            var request = http.receiveHead() catch return;
+            if (std.mem.eql(u8, request.head.target, "/release")) {
+                request.respond("", .{ .status = .found, .keep_alive = false, .extra_headers = &.{.{ .name = "location", .value = "/file" }} }) catch return;
+            } else {
+                request.respond(host.body, .{ .keep_alive = false }) catch return;
+            }
+        }
+    }
+};
+
+test "a release asset is downloaded through a redirect and rejected when its bytes differ" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [1024]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(io, &dir_buf)];
+    const dest = try std.fs.path.join(gpa, &.{ dir, "sample.dmg" });
+    defer gpa.free(dest);
+    const body: [200_000]u8 = @splat(7);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(&body, &digest, .{});
+
+    for ([_]bool{ false, true }) |intact| {
+        const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+        var host: TestHost = .{ .server = try address.listen(io, .{ .reuse_address = true }), .body = if (intact) &body else body[1..] };
+        defer host.server.deinit(io);
+        const thread = try std.Thread.spawn(.{}, TestHost.serve, .{ &host, io });
+        const url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/release", .{host.server.socket.address.getPort()});
+        defer gpa.free(url);
+        var progress: Progress = .{};
+        const result = fetchVerified(gpa, io, url, dest, .{ .digest = digest }, &progress);
+        thread.join();
+        if (intact) {
+            try result;
+            try std.testing.expectEqualSlices(u8, &digest, &try fileSha256(io, dest));
+            try std.testing.expectEqual(body.len, progress.done.load(.monotonic));
+        } else {
+            try std.testing.expectError(error.ChecksumMismatch, result);
+            try std.testing.expectError(error.FileNotFound, fileSha256(io, dest));
+        }
+    }
 }
