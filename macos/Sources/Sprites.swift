@@ -33,7 +33,8 @@ final class SpriteBook {
                 if !frames.isEmpty { strips[key] = frames }
             }
         }
-        return nil
+        // 카사텀이 꺼져 이 몸짓을 못 받아도 전에 본 캐릭터면 그 그림으로 세워 둔다.
+        return strips.first { $0.key.hasPrefix(slug + "/") }.map { [$0.value[0]] }
     }
 
     /// 카사텀이 꺼져 있어 못 받은 것은 다음에 메뉴를 열 때 다시 받는다.
@@ -102,7 +103,7 @@ final class Stage {
         weak var item: NSMenuItem?
         let slug: String
         let pose: Pose
-        var shown = -1
+        var shown: NSImage?
     }
 
     private let sprites = SpriteBook()
@@ -142,8 +143,10 @@ final class Stage {
         guard let item = actors[i].item, let frames = sprites.strip(actors[i].slug, actors[i].pose) else { return }
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let frame = still ? 0 : actors[i].pose.beat.map { Int(now / $0) % frames.count } ?? 0
-        guard frame != actors[i].shown else { return }
-        actors[i].shown = frame
-        item.image = frames[frame]
+        // 대신 세운 그림은 장 수가 다르다.
+        let picture = frames[frame % frames.count]
+        guard picture !== actors[i].shown else { return }
+        actors[i].shown = picture
+        item.image = picture
     }
 }

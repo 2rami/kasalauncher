@@ -115,9 +115,11 @@ struct SessionBook {
             guard let map = node as? [String: Any] else { return }
             if let held = map["held"] as? String {
                 let character = text(map, "character")
+                // 사람이 고정하지 않은 제목은 `restore_title` 에만 있다.
+                let title = text(map, "title").isEmpty ? text(map, "restore_title") : text(map, "title")
                 panes.append(SavedPane(held: held, agent: !text(map, "was_agent").isEmpty, session: Session(
                     surface: text(map, "pane_id"), character: character, slug: slugs[character] ?? "",
-                    title: plain(text(map, "title")), folder: folder(text(map, "cwd")))))
+                    title: plain(title), folder: folder(text(map, "cwd")))))
             }
             map.values.forEach(walk)
         }

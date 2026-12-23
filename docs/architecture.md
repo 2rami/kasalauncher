@@ -62,7 +62,7 @@ zig build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe          # zig-out/bin/
   `{"method":"list"}` 한 줄을 보내고 `alive` 인 `id` 를 고른다. 2초 안에 답이 없으면 모름으로 둔다.
 - 세션 이름은 `macos/Sources/Sessions.swift` 가 메뉴를 열 때 읽는다. 앱이 켜져 있으면 이 맥 것은 `GET /board`, 다른
   기기 것은 `GET /machines` 이고, 캐릭터 이름에 맞는 그림은 `GET /settings/characters` 의 `roster` 로 찾는다. 앱이 꺼져 있으면
-  `sessions/session.json` 에서 `held` 가 살아 있는 셸과 같은 칸이다. 칸 고르기는 `POST /focus?surface=`, 설정 열기는
+  `sessions/session.json` 에서 `held` 가 살아 있는 셸과 같은 칸이고, 제목은 `title` 이 비면 `restore_title` 이다. 칸 고르기는 `POST /focus?surface=`, 설정 열기는
   `POST /settings/action`(`open-settings`)이다. 카사텀 쪽 약속은 그 레포 `docs/design.md` 「창 닫기와 트레이」에 있다.
 - 기기 아이콘은 카사텀과 같은 규칙이다 — 카사텀 설정에서 고른 것(`settings.json` 의 `device_icons`)이 먼저고, 없으면 이름으로 가린다.
 - 끝내기는 카사텀의 트레이 「종료」와 같은 길이다 — 맥은 분산 알림 `com.kasa.kasaterm.quit`, Windows 는 카사텀 숨은 창
