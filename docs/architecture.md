@@ -47,17 +47,24 @@ zig build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe          # zig-out/bin/
 그 일을 런처에 맡긴다.
 
 - **맥 메뉴**(`macos/Sources/StatusMenu.swift`) — 우산을 누르면 메뉴가 뜬다. 맨 위 카사텀 줄이 「● 실행 중 · 셸 N개」를 보이고,
-  펼치면 도는 세션이 캐릭터와 제목으로 선다(일하는 중·답을 기다려요 표시, 다른 기기 것은 기기별로 묶음). 누르면 카사텀이 앞으로 오고
-  그 칸이 골라진다. 그 아래로 버전(누르면 복사)·업데이트·「앱과 기기…」(설치·채널·로그인 판)·카사펫·런처 설정이 온다.
+  펼치면 도는 세션이 캐릭터의 몸짓·제목·상태로 선다. 사람을 부르거나 일하는 세션이 위로 오고, 다른 기기 것은 기기 아이콘이 붙은
+  줄 아래로 묶인다. 누르면 카사텀이 앞으로 오고 그 칸이 골라진다. 그 아래로 깔린 카사 앱이 한 줄씩 서고(누르면 열기, 도는 앱은
+  아이콘 귀퉁이에 점, 카사펫은 크기·말소리 칸), 버전(누르면 복사)·업데이트·「앱과 기기…」(설치·채널·로그인 판)·런처 설정이 온다.
+- **몸짓**(`macos/Sources/Sprites.swift`) — 뜻과 박자는 카사텀 화면과 같다. 일하면 걷고, 답을 기다리면 손을 흔들고, 끝냈다고 보고한 지
+  반 시간 안이면 만세하고, 나머지는 가만히 선다. 그림은 카사텀의 `GET /character-sprite-status`·`/character-sprite` 에서 받아 메뉴
+  크기로 줄여 쥔다. 못 받으면 상태 색 점이 선다. 카사텀 설정에서 캐릭터를 껐거나(`character_appearance`) 맥이 움직임을 줄이는
+  설정이면 따른다.
 - **Windows 띠** — 판의 카사텀 줄 아래에 「백그라운드에서 셸 N개 실행 중」과 … 메뉴(열기·설정·끝내기)가 선다. 알림 영역 메뉴 맨
   윗줄에도 같은 글이 온다.
 - 카사텀은 셸을 앱 밖의 프로세스에 맡겨 앱을 꺼도 셸이 돈다. 그래서 앱이 꺼졌어도 셸이 있으면 「앱은 꺼졌고 셸 N개는 계속 실행 중」이라
   한다. 도는 셸은 `src/kasaterm.zig` 가 3초마다 그 프로세스에 묻는다. 맥은 유닉스 소켓
   `~/.config/kasaterm/sessions/pty-holder.sock`, Windows 는 파이프 `\\.\pipe\kasaterm-pty-holder-<세션 폴더 해시>` 에
   `{"method":"list"}` 한 줄을 보내고 `alive` 인 `id` 를 고른다. 2초 안에 답이 없으면 모름으로 둔다.
-- 세션 이름은 `macos/Sources/Sessions.swift` 가 메뉴를 열 때 읽는다. 앱이 켜져 있으면 `GET /board`(다른 기기 것은 `machine` 이 있다),
-  꺼져 있으면 `sessions/session.json` 에서 `held` 가 살아 있는 셸과 같은 칸이다. 칸 고르기는 `POST /focus?surface=`, 설정 열기는
+- 세션 이름은 `macos/Sources/Sessions.swift` 가 메뉴를 열 때 읽는다. 앱이 켜져 있으면 이 맥 것은 `GET /board`, 다른
+  기기 것은 `GET /machines` 이고, 캐릭터 이름에 맞는 그림은 `GET /settings/characters` 의 `roster` 로 찾는다. 앱이 꺼져 있으면
+  `sessions/session.json` 에서 `held` 가 살아 있는 셸과 같은 칸이다. 칸 고르기는 `POST /focus?surface=`, 설정 열기는
   `POST /settings/action`(`open-settings`)이다. 카사텀 쪽 약속은 그 레포 `docs/design.md` 「창 닫기와 트레이」에 있다.
+- 기기 아이콘은 카사텀과 같은 규칙이다 — 카사텀 설정에서 고른 것(`settings.json` 의 `device_icons`)이 먼저고, 없으면 이름으로 가린다.
 - 끝내기는 카사텀의 트레이 「종료」와 같은 길이다 — 맥은 분산 알림 `com.kasa.kasaterm.quit`, Windows 는 카사텀 숨은 창
   `kasaterm-session-end` 에 등록 메시지 `kasaterm.quit`.
 - 맥 메뉴의 카사펫 칸은 카사텀 `tray/pet.rs` 와 같은 약속(번들 `com.kasa.kasapet`, 분산 알림 `com.kasa.kasapet.control` 의

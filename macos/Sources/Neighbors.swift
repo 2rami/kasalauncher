@@ -13,7 +13,6 @@ final class Neighbors {
     static let voices: [(key: String, value: Double)] = [("voice_off", 0), ("voice_quiet", 0.4), ("voice_normal", 1)]
 
     private(set) var kasatermRunning = false
-    private(set) var petInstalled = false
     private(set) var petRunning = false
     private(set) var petHidden = false
     private(set) var petSize = 1
@@ -22,13 +21,18 @@ final class Neighbors {
     /// 판을 열 때와 무언가를 누른 뒤 다시 읽는다 — 다른 앱의 상태라 바뀌었다는 알림이 없다.
     func refresh() {
         kasatermRunning = Self.app(Self.kasaterm) != nil
-        petInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.pet) != nil
         let app = Self.app(Self.pet)
         petRunning = app != nil
         petHidden = app?.isHidden ?? false
         let saved = UserDefaults(suiteName: Self.pet)
         petSize = Self.nearest(Self.sizes, (saved?.object(forKey: "zoom") as? NSNumber)?.doubleValue ?? Self.sizes[1].value)
         petVoice = Self.nearest(Self.voices, (saved?.object(forKey: "volume") as? NSNumber)?.doubleValue ?? Self.voices[2].value)
+    }
+
+    /// 그 자리의 앱이 지금 돌고 있나.
+    func running(_ path: String) -> Bool {
+        let bundle = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        return NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.resolvingSymlinksInPath() == bundle }
     }
 
     /// 트레이 「종료」와 같은 길 — 도는 일이 있으면 카사텀이 창을 보이고 그 안에서 묻는다.
