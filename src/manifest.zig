@@ -87,7 +87,7 @@ fn trustedKey(app_id: []const u8) !Trust {
     if (std.mem.eql(u8, app_id, "kasaterm")) return .{
         .path = "kasaterm/v2",
         .key_id = "kasaterm-v2",
-        .public_key = comptime decodeKey("+sI4SafNEDZ5uEd/MX1w816hZUK1Ldze7Bhfnx0uiYI="),
+        .public_key = comptime decodeKey("ktWD5VYAujsHPJ4dVwe4biIGwC6vjBRalc47SmKcMf0="),
         .require_sparkle = true,
     };
     return error.ManifestKeyUnavailable;
@@ -101,7 +101,7 @@ pub const Verified = struct {
     pub fn assetVerifier(m: Verified, app_id: []const u8) !?Ed25519.Verifier {
         const signature = m.sparkle_ed25519 orelse return null;
         if (!std.mem.eql(u8, app_id, "kasaterm")) return error.ManifestKeyUnavailable;
-        const bytes = comptime decodeKey("fAsuzPdlDwfTuNd+tzsWbwpO3w7fOfN0aqtZsc3+Sb8=");
+        const bytes = comptime decodeKey("j6jw6C62+7mTBOHtvID7lJd4FejVVpyQ7YHIUOrWmCA=");
         const key = Ed25519.PublicKey.fromBytes(bytes) catch return error.AssetSignatureInvalid;
         return Ed25519.Signature.fromBytes(signature).verifier(key) catch return error.AssetSignatureInvalid;
     }
