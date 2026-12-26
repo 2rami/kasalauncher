@@ -70,6 +70,8 @@ const Payload = struct {
 };
 
 const Trust = struct {
+    /// 열쇠를 바꾸면 주소도 새로 판다. 예전 주소는 예전 런처를 위해 마지막 목록에 멈춰 있다.
+    path: []const u8,
     key_id: []const u8,
     public_key: [32]u8,
     require_sparkle: bool = false,
@@ -83,8 +85,9 @@ fn decodeKey(comptime encoded: []const u8) [32]u8 {
 
 fn trustedKey(app_id: []const u8) !Trust {
     if (std.mem.eql(u8, app_id, "kasaterm")) return .{
-        .key_id = "kasaterm-v1",
-        .public_key = comptime decodeKey("66fX+L2IgYIUqY3LQVpe++8D5K9ASwyraB0sN3obqrk="),
+        .path = "kasaterm/v2",
+        .key_id = "kasaterm-v2",
+        .public_key = comptime decodeKey("+sI4SafNEDZ5uEd/MX1w816hZUK1Ldze7Bhfnx0uiYI="),
         .require_sparkle = true,
     };
     return error.ManifestKeyUnavailable;
@@ -98,7 +101,7 @@ pub const Verified = struct {
     pub fn assetVerifier(m: Verified, app_id: []const u8) !?Ed25519.Verifier {
         const signature = m.sparkle_ed25519 orelse return null;
         if (!std.mem.eql(u8, app_id, "kasaterm")) return error.ManifestKeyUnavailable;
-        const bytes = comptime decodeKey("E4tFAb2UND+0QhgTSv2pFYKIC3ReT/dLia20KHfZxKw=");
+        const bytes = comptime decodeKey("fAsuzPdlDwfTuNd+tzsWbwpO3w7fOfN0aqtZsc3+Sb8=");
         const key = Ed25519.PublicKey.fromBytes(bytes) catch return error.AssetSignatureInvalid;
         return Ed25519.Signature.fromBytes(signature).verifier(key) catch return error.AssetSignatureInvalid;
     }
@@ -107,7 +110,7 @@ pub const Verified = struct {
 pub fn fetchLatest(arena: std.mem.Allocator, client: *std.http.Client, app: catalog.App, selected: catalog.ReleaseChannel) !Verified {
     const target = platform_key orelse return error.UnsupportedPlatform;
     const trust = try trustedKey(app.id);
-    const url = try std.fmt.allocPrint(arena, "https://update.kasa.page/{s}/{s}.json", .{ app.id, @tagName(selected) });
+    const url = try std.fmt.allocPrint(arena, "https://update.kasa.page/{s}/{s}.json", .{ trust.path, @tagName(selected) });
     const reply = try relay.call(arena, client, .{ .url = url, .max_body = max_envelope, .redirects = .not_allowed });
     switch (reply.status) {
         .ok => {},
@@ -254,7 +257,7 @@ test "manifest verifies the exact payload and binds it to the catalog, platform 
     const a = arena.allocator();
     const app = (try catalog.parse(a, catalog.default_json)).apps[0];
     const pair = try Ed25519.KeyPair.generateDeterministic(@splat(42));
-    const trust = Trust{ .key_id = "kasaterm-v1", .public_key = pair.public_key.toBytes(), .require_sparkle = true };
+    const trust = Trust{ .path = "kasaterm/v2", .key_id = "kasaterm-v2", .public_key = pair.public_key.toBytes(), .require_sparkle = true };
     const payload =
         \\{
         \\  "schema":"kasa-update/1","app":"kasaterm","channel":"preview",

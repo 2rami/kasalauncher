@@ -72,13 +72,13 @@ zig build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe          # zig-out/bin/
 
 ### 업데이트 형식
 
-카사텀은 `https://update.kasa.page/kasaterm/<stable|preview>.json`의 서명 매니페스트를 쓴다. 바깥 JSON의
-`key_id`는 `kasaterm-v1`이다. `payload`와 `signature`는 표준 패딩 Base64이며, Ed25519는 디코딩한 원본 UTF-8
+카사텀은 `https://update.kasa.page/kasaterm/v2/<stable|preview>.json`의 서명 매니페스트를 쓴다. 바깥 JSON의
+`key_id`는 `kasaterm-v2`다. `payload`와 `signature`는 표준 패딩 Base64이며, Ed25519는 디코딩한 원본 UTF-8
 payload 바이트를 검증한다. payload의 `schema`는 `kasa-update/1`이다. 앱 ID, 선택 채널, 현재 플랫폼
 (`darwin-arm64`·`windows-amd64`), 자산 이름과 최소 OS를 확인한다. 앱 버전 번호는 SemVer와
 `2026.11.27.0143` 같은 점으로 구분된 숫자 버전을 지원한다. Windows의 최소 OS는 커널 버전
-(`10.0.19041`처럼 빌드 번호까지 포함 가능)을 쓴다. 카사텀은 기존 Sparkle 공개키로 `sparkle_ed25519`를
-설치 파일 바이트에 검증한다. 크기, SHA-256, 자산 서명 검사는 캐시에서 재사용한 설치 파일에도 적용된다.
+(`10.0.19041`처럼 빌드 번호까지 포함 가능)을 쓴다. 카사텀은 업데이트 열쇠의 공개키로 `sparkle_ed25519`를
+설치 파일 바이트에 검증한다. 두 공개키는 `src/manifest.zig`에 박혀 있고, 바꾸는 순서는 카사텀 레포 `docs/update-keys.md`에 있다. 크기, SHA-256, 자산 서명 검사는 캐시에서 재사용한 설치 파일에도 적용된다.
 매니페스트 응답이나 검증이 실패하면 그 앱의 설치를 중단한다. 설치된 버전보다 높은 버전만 설치한다.
 
 #### 앱에서 런처의 선택 읽기
