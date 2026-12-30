@@ -30,7 +30,7 @@ zig build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe          # zig-out/bin/
 | `src/fleet.zig` | 내 기기 — 카사 계정 로그인, 이 기기 버전 올리기, 다른 기기에 업데이트 맡기기 |
 | `src/relay.zig` | 카사 관문에 묻는 HTTP. 요청마다 마감을 둔다 |
 | `src/kasaterm.zig` | 카사텀이 백그라운드에서 돌리는 셸 수를 묻고, 카사텀 설정 창을 연다 |
-| `src/channel.zig` | GitHub 릴리스가 아닌 앱(카사브라우저)의 공개 업데이트 창구. 커밋 시각을 UTC 버전 번호(`2026.11.27.0143`)로 바꾼다 |
+| `src/channel.zig` | GitHub 릴리스가 아닌 앱(카사브라우저)의 공개 업데이트 창구. 목록의 서명을 확인하고, 커밋 시각을 UTC 버전 번호(`2026.11.27.0143`)로 바꾼다 |
 | `src/macos.zig` | dmg 를 붙여 `.app` 을 꺼내고 서명 팀을 확인한 뒤 바꿔 넣는다. 이전 버전은 `.이름.app.previous` 로 남는다 |
 | `src/windows.zig` | 설치 목록(Uninstall 키)에서 버전을 읽고, MSI 를 관리자 승인으로 설치한다 |
 | `src/api.zig`, `include/kasalauncher.h` | 맥 화면이 쓰는 C 창구(정적 라이브러리) |
@@ -124,6 +124,8 @@ payload 바이트를 검증한다. payload의 `schema`는 `kasa-update/1`이다.
 카사브라우저는 GitHub 릴리스가 아니라 카탈로그의 `channel` 주소(`https://update.kasa.page`)의 업데이트 창구로 나간다. 누구나 읽는
 공개 창구라 다른 앱처럼 로그인 없이 보이고 받는다. 로그인은 「내 기기」에만 쓴다.
 
+- 목록(`latest.json`)의 ECDSA P-256 서명을 `src/channel.zig`에 박힌 공개키로 확인한다. 서명이 없거나 맞지 않으면 새 버전으로 치지 않아 아무것도
+  받지 않는다. 맥의 `kb` 와 Windows 묶음은 자기 서명이 없어 이 확인이 지킨다. 서명 규약과 열쇠 보관은 카사브라우저 레포 `docs/updates.md` 의 「서명」에 있다.
 - 맥은 zip 의 `.app` 을 풀어 서명 팀을 확인하고 바꿔 넣는다. 같이 든 `kb` 는 `~/.local/share/kasa-browser-osr/` 에 놓고 `~/.local/bin/kb` 로 잇는다.
 - Windows 는 `<폴더>.next` 에 풀어 `BUILD.json` 이 적은 파일마다 SHA-256 을 맞춘 뒤 폴더째 바꾼다(그 묶음엔 코드 서명이 없다).
 - 브라우저는 창구 주소를 품고 있어 깐 뒤엔 아무도 안 쓸 때 스스로 바꿔 끼운다. 런처가 놓을 설정은 없다.
