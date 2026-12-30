@@ -108,7 +108,9 @@ payload 바이트를 검증한다. payload의 `schema`는 `kasa-update/1`이다.
 
 - SwiftUI. 브랜드·문구는 맥과 같은 `apple/Brand.swift` + `brand/brand.json`, 앱 이름은 `catalog/catalog.json`.
 - 로그인은 `ASWebAuthenticationSession` 으로 관문의 PKCE 되돌아오기(`kasalauncher://oauth`), 토큰은 키체인(이 기기에서만).
-- `cd ios && xcodegen generate`로 Xcode 프로젝트를 생성한다. 배포는 서명 환경을 갖춘 맥에서 `ios/adhoc.sh`를 실행한다. 카사텀 설치 창구의 포인터는 `latest-com.debimarlene.kasalauncher`다.
+- `cd ios && xcodegen generate`로 Xcode 프로젝트를 생성한다. 배포는 App Store Connect API 키가 있는 맥에서 `ios/adhoc.sh`를 실행한다. 서명은 그 맥에서 끝나고 관문에는 완성된 파일만
+  놓는다. 관문에는 서명 열쇠를 두지 않는다. 놓는 곳은 `KASANET_RELAY_SSH`(ssh 별칭)와 `KASA_INSTALL_DIR`(폴더)로 바꾸고,
+  창구의 포인터는 `latest-com.debimarlene.kasalauncher`다.
 
 ### 로컬 앱(카사펫)
 
